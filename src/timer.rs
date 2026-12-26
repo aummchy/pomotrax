@@ -1,0 +1,336 @@
+//! Timer state logic, with no UI code, so it can be tested on its own.
+
+pub const DEFAULT_WORK_SECS: u64 = 30 * 60;
+pub const DEFAULT_SHORT_BREAK_SECS: u64 = 1 * 60;
+pub const DEFAULT_LONG_BREAK_SECS: u64 = 15 * 60;
+pub const DEFAULT_LONG_BREAK_AFTER: u32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Work,
+    ShortBreak,
+    LongBreak,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Work => "Work",
+            Phase::ShortBreak => "Short break",
+            Phase::LongBreak => "Long break",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerConfig {
+    pub work_secs: u64,
+    pub short_break_secs: u64,
+    pub long_break_secs: u64,
+    pub long_break_after: u32,
+    pub auto_start: bool,
+}
+
+impl Default for TimerConfig {
+    fn default() -> Self {
+        Self {
+            work_secs: DEFAULT_WORK_SECS,
+            short_break_secs: DEFAULT_SHORT_BREAK_SECS,
+            long_break_secs: DEFAULT_LONG_BREAK_SECS,
+            long_break_after: DEFAULT_LONG_BREAK_AFTER,
+            auto_start: true,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Timer {
+    config: TimerConfig,
+    phase: Phase,
+    remaining_secs: u64,
+    running: bool,
+    work_periods_done: u32,
+}
+
+impl Timer {
+    pub fn new(config: TimerConfig) -> Self {
+        Self {
+            config,
+            phase: Phase::Work,
+            remaining_secs: config.work_secs,
+            running: false,
+            work_periods_done: 0,
+        }
+    }
+
+    pub fn config(&self) -> TimerConfig {
+        self.config
+    }
+
+    /// Replace the settings.
+    /// If the current period has not started, the new length shows at once.
+    /// Otherwise the new length applies to the next period.
+    pub fn set_config(&mut self, config: TimerConfig) {
+        let at_full_length = !self.running && self.remaining_secs == self.phase_secs();
+        self.config = config;
+        if at_full_length {
+            self.remaining_secs = self.phase_secs();
+        }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    #[cfg(test)]
+    pub fn remaining_secs(&self) -> u64 {
+        self.remaining_secs
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    #[cfg(test)]
+    pub fn work_periods_done(&self) -> u32 {
+        self.work_periods_done
+    }
+
+    pub fn start(&mut self) {
+        // An empty period must finish first, so do not start it again.
+        if self.remaining_secs > 0 {
+            self.running = true;
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.running = false;
+    }
+
+    pub fn toggle(&mut self) {
+        if self.running {
+            self.pause();
+        } else {
+            self.start();
+        }
+    }
+
+    /// Move the clock forward. Does nothing while paused.
+    /// Returns the phase that just finished, if any.
+    pub fn tick(&mut self, secs: u64) -> Option<Phase> {
+        if !self.running {
+            return None;
+        }
+        match self.remaining_secs.checked_sub(secs) {
+            Some(left) if left > 0 => {
+                self.remaining_secs = left;
+                None
+            }
+            _ => {
+                let finished = self.phase;
+                self.finish_phase();
+                Some(finished)
+            }
+        }
+    }
+
+    /// Move to the next phase now. A skipped work period does not count as
+    /// done. The running state stays the same.
+    pub fn skip(&mut self) {
+        self.phase = self.next_phase();
+        self.remaining_secs = self.phase_secs();
+    }
+
+    fn finish_phase(&mut self) {
+        if self.phase == Phase::Work {
+            self.work_periods_done += 1;
+        }
+        self.phase = self.next_phase();
+        self.remaining_secs = self.phase_secs();
+        self.running = self.config.auto_start;
+    }
+
+    fn next_phase(&self) -> Phase {
+        match self.phase {
+            Phase::Work => {
+                let every = self.config.long_break_after.max(1);
+                // Only a completed work period can unlock a long break. A skip
+                // at the start must not jump to a long break at count 0.
+                if self.work_periods_done > 0 && self.work_periods_done % every == 0 {
+                    Phase::LongBreak
+                } else {
+                    Phase::ShortBreak
+                }
+            }
+            Phase::ShortBreak | Phase::LongBreak => Phase::Work,
+        }
+    }
+
+    fn phase_secs(&self) -> u64 {
+        match self.phase {
+            Phase::Work => self.config.work_secs,
+            Phase::ShortBreak => self.config.short_break_secs,
+            Phase::LongBreak => self.config.long_break_secs,
+        }
+    }
+
+    pub fn formatted_remaining(&self) -> String {
+        let mins = self.remaining_secs / 60;
+        let secs = self.remaining_secs % 60;
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finish_current_phase(timer: &mut Timer) {
+        timer.start();
+        let _ = timer.tick(timer.remaining_secs());
+    }
+
+    #[test]
+    fn starts_paused_on_work_with_default_lengths() {
+        let timer = Timer::new(TimerConfig::default());
+        assert_eq!(timer.phase(), Phase::Work);
+        assert_eq!(timer.remaining_secs(), 30 * 60);
+        assert!(!timer.is_running());
+    }
+
+    #[test]
+    fn tick_does_nothing_while_paused() {
+        let mut timer = Timer::new(TimerConfig::default());
+        let _ = timer.tick(5);
+        assert_eq!(timer.remaining_secs(), 30 * 60);
+    }
+
+    #[test]
+    fn start_counts_down_and_pause_holds() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.start();
+        let _ = timer.tick(10);
+        assert_eq!(timer.remaining_secs(), 30 * 60 - 10);
+        timer.pause();
+        let _ = timer.tick(10);
+        assert_eq!(timer.remaining_secs(), 30 * 60 - 10);
+    }
+
+    #[test]
+    fn work_finishes_into_short_break_and_auto_starts() {
+        let mut timer = Timer::new(TimerConfig::default());
+        finish_current_phase(&mut timer);
+        assert_eq!(timer.phase(), Phase::ShortBreak);
+        assert_eq!(timer.remaining_secs(), 60);
+        assert_eq!(timer.work_periods_done(), 1);
+        assert!(timer.is_running());
+    }
+
+    #[test]
+    fn no_auto_start_waits_for_the_user() {
+        let config = TimerConfig {
+            auto_start: false,
+            ..TimerConfig::default()
+        };
+        let mut timer = Timer::new(config);
+        finish_current_phase(&mut timer);
+        assert_eq!(timer.phase(), Phase::ShortBreak);
+        assert!(!timer.is_running());
+    }
+
+    #[test]
+    fn long_break_comes_after_four_work_periods() {
+        let mut timer = Timer::new(TimerConfig::default());
+        for done in 1..=4 {
+            finish_current_phase(&mut timer); // work ends
+            assert_eq!(timer.work_periods_done(), done);
+            if done == 4 {
+                assert_eq!(timer.phase(), Phase::LongBreak);
+                assert_eq!(timer.remaining_secs(), 15 * 60);
+            } else {
+                assert_eq!(timer.phase(), Phase::ShortBreak);
+                assert_eq!(timer.remaining_secs(), 60);
+            }
+            finish_current_phase(&mut timer); // break ends
+            assert_eq!(timer.phase(), Phase::Work);
+            assert_eq!(timer.remaining_secs(), 30 * 60);
+        }
+    }
+
+    #[test]
+    fn skip_does_not_count_the_work_period() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.skip();
+        assert_eq!(timer.phase(), Phase::ShortBreak);
+        assert_eq!(timer.remaining_secs(), 60);
+        assert_eq!(timer.work_periods_done(), 0);
+        assert!(!timer.is_running());
+
+        timer.skip();
+        assert_eq!(timer.phase(), Phase::Work);
+        assert_eq!(timer.remaining_secs(), 30 * 60);
+    }
+
+    #[test]
+    fn skip_keeps_the_running_state() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.start();
+        timer.skip();
+        assert!(timer.is_running());
+    }
+
+    #[test]
+    fn new_length_shows_at_once_before_start() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.set_config(TimerConfig {
+            work_secs: 25 * 60,
+            ..TimerConfig::default()
+        });
+        assert_eq!(timer.remaining_secs(), 25 * 60);
+    }
+
+    #[test]
+    fn new_length_keeps_the_clock_while_running() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.start();
+        let _ = timer.tick(60);
+        let auto_start = false;
+        timer.set_config(TimerConfig {
+            work_secs: 25 * 60,
+            auto_start,
+            ..TimerConfig::default()
+        });
+        assert_eq!(timer.remaining_secs(), 30 * 60 - 60);
+        finish_current_phase(&mut timer);
+        assert!(!timer.is_running()); // the new auto_start setting is used
+        assert_eq!(timer.phase(), Phase::ShortBreak);
+    }
+
+    #[test]
+    fn tick_reports_the_finished_phase() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.start();
+        assert_eq!(timer.tick(1), None);
+        assert_eq!(timer.tick(timer.remaining_secs()), Some(Phase::Work));
+        assert_eq!(timer.tick(1), None);
+        assert_eq!(timer.tick(timer.remaining_secs()), Some(Phase::ShortBreak));
+    }
+
+    #[test]
+    fn paused_or_skipped_period_does_not_report_a_finish() {
+        let mut timer = Timer::new(TimerConfig::default());
+        assert_eq!(timer.tick(30 * 60), None); // paused
+        timer.start();
+        timer.skip(); // work period skipped, so only the break can finish
+        assert_eq!(timer.tick(60), Some(Phase::ShortBreak));
+    }
+
+    #[test]
+    fn formats_minutes_and_seconds() {
+        let mut timer = Timer::new(TimerConfig::default());
+        assert_eq!(timer.formatted_remaining(), "30:00");
+        timer.start();
+        let _ = timer.tick(29 * 60 + 30);
+        assert_eq!(timer.formatted_remaining(), "00:30");
+    }
+}
