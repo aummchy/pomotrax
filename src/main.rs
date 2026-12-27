@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, LineCap, ParentElement, PathBuilder, PathStyle,
-    QuitMode, Render, Rgba, StatefulInteractiveElement, Styled, StrokeOptions, TaskExt,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point,
+    InteractiveElement, IntoElement, KeyDownEvent, LineCap, MouseButton, ParentElement,
+    PathBuilder, PathStyle, QuitMode, Render, Rgba, StatefulInteractiveElement, Styled,
+    StrokeOptions, TaskExt, Window, WindowBounds, WindowOptions, canvas, div, point,
     prelude::FluentBuilder, px, size,
 };
 use gpui_platform::application;
@@ -24,8 +24,8 @@ use timer::{Phase, Timer, TimerConfig};
 use tray::TrayEvent;
 
 const FULL_WIDTH: f32 = 460.0;
-const FULL_HEIGHT: f32 = 600.0;
-const COMPACT_WIDTH: f32 = 264.0;
+const FULL_HEIGHT: f32 = 580.0;
+const COMPACT_WIDTH: f32 = 286.0;
 const COMPACT_HEIGHT: f32 = 76.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -442,9 +442,16 @@ impl Pomotrax {
                     .justify_between()
                     .child(
                         div()
+                            .id("mini-drag")
+                            .flex_1()
+                            .h_full()
                             .flex()
                             .items_center()
                             .gap_2()
+                            .cursor_grab()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                topmost::start_window_drag(window);
+                            })
                             .child(div().size(px(10.0)).rounded_full().bg(accent))
                             .child(
                                 div()
@@ -486,6 +493,14 @@ impl Pomotrax {
                                     view.toggle_compact(window);
                                     cx.notify();
                                 }),
+                            ))
+                            .child(icon_button(
+                                "mini-hide",
+                                "×",
+                                theme,
+                                |_, window, _| {
+                                    topmost::hide(window);
+                                },
                             )),
                     ),
             )
@@ -555,22 +570,33 @@ impl Pomotrax {
                     .justify_between()
                     .child(
                         div()
-                            .px_3()
-                            .py_1()
-                            .rounded_full()
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
+                            .id("full-drag")
+                            .flex_1()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(div().size(px(8.0)).rounded_full().bg(accent))
+                            .cursor_grab()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                topmost::start_window_drag(window);
+                            })
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(phase.label()),
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().size(px(8.0)).rounded_full().bg(accent))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(phase.label()),
+                                    ),
                             ),
                     )
                     .child(
@@ -616,6 +642,14 @@ impl Pomotrax {
                                     view.screen = Screen::Settings;
                                     cx.notify();
                                 }),
+                            ))
+                            .child(ghost_button(
+                                "hide-to-tray",
+                                "×",
+                                theme,
+                                |_, window, _| {
+                                    topmost::hide(window);
+                                },
                             )),
                     ),
             )
@@ -1704,13 +1738,11 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Pomotrax".into()),
-                        ..Default::default()
-                    }),
+                    titlebar: None,
                     ..Default::default()
                 },
                 move |window, cx| {
+                    topmost::disable_snap_and_resize(window);
                     topmost::set_always_on_top(window, initial_settings.always_on_top);
                     window.on_window_should_close(cx, |window, _cx| {
                         topmost::hide(window);

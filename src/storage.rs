@@ -35,15 +35,6 @@ pub enum SoundKind {
 }
 
 impl SoundKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            SoundKind::Chime => "Chime",
-            SoundKind::Bell => "Bell",
-            SoundKind::Pulse => "Pulse",
-            SoundKind::Custom => "Custom",
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             SoundKind::Chime => "chime",

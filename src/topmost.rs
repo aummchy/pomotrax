@@ -8,7 +8,16 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+
+const GWL_STYLE: i32 = -16;
+const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+const WS_THICKFRAME: isize = 0x0004_0000;
+
+const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const HTCAPTION: usize = 2;
 
 // Win32 places the window above (-1) or below (-2) all other topmost windows.
 const HWND_TOPMOST: *mut core::ffi::c_void = -1isize as *mut core::ffi::c_void;
@@ -17,6 +26,16 @@ const HWND_NOTOPMOST: *mut core::ffi::c_void = -2isize as *mut core::ffi::c_void
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut c_void;
+}
+
+#[link(name = "psapi")]
+unsafe extern "system" {
+    fn EmptyWorkingSet(process: *mut c_void) -> i32;
+}
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -33,6 +52,10 @@ unsafe extern "system" {
     fn IsWindowVisible(hwnd: *mut core::ffi::c_void) -> i32;
     fn IsIconic(hwnd: *mut core::ffi::c_void) -> i32;
     fn SetForegroundWindow(hwnd: *mut core::ffi::c_void) -> i32;
+    fn GetWindowLongPtrW(hwnd: *mut core::ffi::c_void, index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut core::ffi::c_void, index: i32, new_long: isize) -> isize;
+    fn ReleaseCapture() -> i32;
+    fn SendMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
 }
 
 pub fn hwnd(window: &Window) -> Option<*mut core::ffi::c_void> {
@@ -65,6 +88,51 @@ pub fn set_always_on_top(window: &Window, on_top: bool) {
     }
 }
 
+/// Disable Windows edge-snapping, Snap Layouts, and manual resizing.
+pub fn disable_snap_and_resize(window: &Window) {
+    let Some(hwnd) = hwnd(window) else {
+        return;
+    };
+    // SAFETY: `hwnd` is a live GPUI window; removing WS_THICKFRAME and WS_MAXIMIZEBOX
+    // prevents Windows 11 Snap Layouts and half-screen edge snapping.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let next = style & !(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        if next != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// Begin dragging the borderless window from a mouse-down inside our custom header.
+pub fn start_window_drag(window: &Window) {
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: `hwnd` is a live window handle; releasing capture and forwarding
+        // HTCAPTION lets Windows handle smooth native dragging.
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+    }
+}
+
+/// Ask Windows to reclaim unused working-set pages (used when hiding to tray).
+pub fn trim_memory() {
+    // SAFETY: GetCurrentProcess returns a pseudo-handle to the current process.
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
 /// Hide the window. The process and the timer keep running.
 pub fn hide(window: &Window) {
     if let Some(hwnd) = hwnd(window) {
@@ -72,6 +140,7 @@ pub fn hide(window: &Window) {
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
+        trim_memory();
     }
 }
 
