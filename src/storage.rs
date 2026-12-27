@@ -1,0 +1,337 @@
+//! Local Markdown storage for settings and history in %APPDATA%\Pomotrax\.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::theme::ThemeMode;
+use crate::timer::{
+    DEFAULT_LONG_BREAK_AFTER, DEFAULT_LONG_BREAK_SECS, DEFAULT_SHORT_BREAK_SECS,
+    DEFAULT_WORK_SECS, Phase, TimerConfig,
+};
+
+#[repr(C)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLocalTime(system_time: *mut SystemTime);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSettings {
+    pub config: TimerConfig,
+    pub always_on_top: bool,
+    pub sound_enabled: bool,
+    pub theme: ThemeMode,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            config: TimerConfig::default(),
+            always_on_top: true,
+            sound_enabled: true,
+            theme: ThemeMode::Dark,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub date: String,
+    pub time: String,
+    pub phase: String,
+    pub minutes: u64,
+    pub label: Option<String>,
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Pomotrax"))
+}
+
+pub fn settings_path() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("settings.md"))
+}
+
+pub fn history_path() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("history.md"))
+}
+
+pub fn load_settings() -> AppSettings {
+    let Some(path) = settings_path() else {
+        return AppSettings::default();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    parse_settings(&text)
+}
+
+pub fn save_settings(settings: &AppSettings) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, format_settings(settings));
+}
+
+pub fn load_history() -> Vec<HistoryEntry> {
+    let Some(path) = history_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_history(&text)
+}
+
+pub fn append_history(phase: Phase, secs: u64, label: &str) {
+    let Some(path) = history_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mins = (secs / 60).max(1);
+    let (date, time) = local_date_time();
+    let trimmed = label.trim();
+    let line = if trimmed.is_empty() {
+        format!("- {date} {time} {} {mins} min\n", phase.label())
+    } else {
+        format!("- {date} {time} {} {mins} min — {trimmed}\n", phase.label())
+    };
+
+    let mut content = fs::read_to_string(&path).unwrap_or_else(|_| "# Pomotrax history\n\n".into());
+    if !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(&line);
+    let _ = fs::write(path, content);
+}
+
+pub fn export_history(dest: &Path) -> std::io::Result<()> {
+    let content = history_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_else(|| "# Pomotrax history\n\nNo completed periods yet.\n".into());
+    fs::write(dest, content)
+}
+
+/// Format the local finish time (`HH:MM`) `secs_ahead` from now.
+pub fn finish_time_hhmm(secs_ahead: u64) -> String {
+    let now = local_system_time();
+    let total_mins = now.hour as u64 * 60 + now.minute as u64 + secs_ahead.div_ceil(60);
+    let hour = (total_mins / 60) % 24;
+    let minute = total_mins % 60;
+    format!("{hour:02}:{minute:02}")
+}
+
+fn local_system_time() -> SystemTime {
+    let mut st = SystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    // SAFETY: `st` is a valid mutable `SYSTEMTIME` struct.
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    st
+}
+
+fn local_date_time() -> (String, String) {
+    let st = local_system_time();
+    (
+        format!("{:04}-{:02}-{:02}", st.year, st.month, st.day),
+        format!("{:02}:{:02}", st.hour, st.minute),
+    )
+}
+
+fn parse_settings(text: &str) -> AppSettings {
+    let mut out = AppSettings::default();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "work_min" => {
+                if let Ok(m) = val.parse::<u64>() {
+                    out.config.work_secs = m.clamp(1, 180) * 60;
+                }
+            }
+            "short_break_min" => {
+                if let Ok(m) = val.parse::<u64>() {
+                    out.config.short_break_secs = m.clamp(1, 60) * 60;
+                }
+            }
+            "long_break_min" => {
+                if let Ok(m) = val.parse::<u64>() {
+                    out.config.long_break_secs = m.clamp(1, 90) * 60;
+                }
+            }
+            "long_break_after" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    out.config.long_break_after = n.clamp(1, 12);
+                }
+            }
+            "auto_start" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    out.config.auto_start = b;
+                }
+            }
+            "always_on_top" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    out.always_on_top = b;
+                }
+            }
+            "sound_enabled" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    out.sound_enabled = b;
+                }
+            }
+            "theme" => match val.to_ascii_lowercase().as_str() {
+                "light" => out.theme = ThemeMode::Light,
+                "dark" => out.theme = ThemeMode::Dark,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    // Keep defaults if file was empty.
+    if out.config.work_secs == 0 {
+        out.config.work_secs = DEFAULT_WORK_SECS;
+    }
+    if out.config.short_break_secs == 0 {
+        out.config.short_break_secs = DEFAULT_SHORT_BREAK_SECS;
+    }
+    if out.config.long_break_secs == 0 {
+        out.config.long_break_secs = DEFAULT_LONG_BREAK_SECS;
+    }
+    if out.config.long_break_after == 0 {
+        out.config.long_break_after = DEFAULT_LONG_BREAK_AFTER;
+    }
+    out
+}
+
+fn format_settings(s: &AppSettings) -> String {
+    let theme = match s.theme {
+        ThemeMode::Dark => "dark",
+        ThemeMode::Light => "light",
+    };
+    format!(
+        "# Pomotrax settings\n\n\
+         work_min: {}\n\
+         short_break_min: {}\n\
+         long_break_min: {}\n\
+         long_break_after: {}\n\
+         auto_start: {}\n\
+         always_on_top: {}\n\
+         sound_enabled: {}\n\
+         theme: {theme}\n",
+        s.config.work_secs / 60,
+        s.config.short_break_secs / 60,
+        s.config.long_break_secs / 60,
+        s.config.long_break_after,
+        s.config.auto_start,
+        s.always_on_top,
+        s.sound_enabled,
+    )
+}
+
+fn parse_history(text: &str) -> Vec<HistoryEntry> {
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("- ") else {
+            continue;
+        };
+        let (main_part, label) = match rest.split_once(" — ") {
+            Some((left, right)) => {
+                let t = right.trim();
+                (left, (!t.is_empty()).then(|| t.to_string()))
+            }
+            None => (rest, None),
+        };
+        let mut parts = main_part.split_whitespace();
+        let Some(date) = parts.next() else { continue };
+        let Some(time) = parts.next() else { continue };
+        let remaining: Vec<&str> = parts.collect();
+        if remaining.len() < 3 || *remaining.last().unwrap_or(&"") != "min" {
+            continue;
+        }
+        let Ok(minutes) = remaining[remaining.len() - 2].parse::<u64>() else {
+            continue;
+        };
+        let phase = remaining[..remaining.len() - 2].join(" ");
+        entries.push(HistoryEntry {
+            date: date.to_string(),
+            time: time.to_string(),
+            phase,
+            minutes,
+            label,
+        });
+    }
+    entries.reverse();
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_settings_markdown() {
+        let settings = AppSettings {
+            config: TimerConfig {
+                work_secs: 50 * 60,
+                short_break_secs: 10 * 60,
+                long_break_secs: 20 * 60,
+                long_break_after: 3,
+                auto_start: false,
+            },
+            always_on_top: false,
+            sound_enabled: false,
+            theme: ThemeMode::Light,
+        };
+        let md = format_settings(&settings);
+        assert_eq!(parse_settings(&md), settings);
+    }
+
+    #[test]
+    fn invalid_settings_fall_back_to_defaults() {
+        let parsed = parse_settings("work_min: banana\ntheme: neon\nunknown: 123\n");
+        assert_eq!(parsed, AppSettings::default());
+    }
+
+    #[test]
+    fn parses_history_newest_first() {
+        let md = "# Pomotrax history\n\n\
+                  - 2026-12-27 14:05 Work 30 min\n\
+                  - 2026-12-27 14:35 Short break 1 min — Stretch\n";
+        let list = parse_history(md);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].phase, "Short break");
+        assert_eq!(list[0].minutes, 1);
+        assert_eq!(list[0].label.as_deref(), Some("Stretch"));
+        assert_eq!(list[1].phase, "Work");
+        assert_eq!(list[1].minutes, 30);
+        assert_eq!(list[1].label, None);
+    }
+}

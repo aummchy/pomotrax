@@ -1,4 +1,6 @@
 mod alert;
+mod dialog;
+mod storage;
 mod theme;
 mod timer;
 mod topmost;
@@ -9,19 +11,39 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
-    LineCap, ParentElement, PathBuilder, PathStyle, QuitMode, Render, Rgba,
-    StatefulInteractiveElement, Styled, StrokeOptions, TaskExt, TitlebarOptions, Window,
-    WindowBounds,
-    WindowOptions, canvas, div, point, px, size,
+    App, AppContext, Bounds, ClickEvent, Context, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, LineCap, ParentElement, PathBuilder, PathStyle,
+    QuitMode, Render, Rgba, StatefulInteractiveElement, Styled, StrokeOptions, TaskExt,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point,
+    prelude::FluentBuilder, px, size,
 };
 use gpui_platform::application;
+use storage::{AppSettings, HistoryEntry};
 use theme::{Palette, ThemeMode};
 use timer::{Phase, Timer, TimerConfig};
 use tray::TrayEvent;
 
+const FULL_WIDTH: f32 = 460.0;
+const FULL_HEIGHT: f32 = 580.0;
+const COMPACT_WIDTH: f32 = 210.0;
+const COMPACT_HEIGHT: f32 = 76.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Timer,
+    Settings,
+    History,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditTarget {
+    Clock,
+    FocusLabel,
+    Field(Field),
+}
+
 /// A number field on the settings screen.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Work,
     ShortBreak,
@@ -30,7 +52,6 @@ enum Field {
 }
 
 impl Field {
-    /// Add `delta` to the field, kept inside a sensible range.
     fn adjust(self, config: &mut TimerConfig, delta: i64) {
         match self {
             Field::Work => config.work_secs = step_secs(config.work_secs, delta, 1, 180),
@@ -46,6 +67,15 @@ impl Field {
             }
         }
     }
+
+    fn set_value(self, config: &mut TimerConfig, val: u64) {
+        match self {
+            Field::Work => config.work_secs = val.clamp(1, 180) * 60,
+            Field::ShortBreak => config.short_break_secs = val.clamp(1, 60) * 60,
+            Field::LongBreak => config.long_break_secs = val.clamp(1, 90) * 60,
+            Field::LongBreakAfter => config.long_break_after = (val as u32).clamp(1, 12),
+        }
+    }
 }
 
 fn step_secs(secs: u64, delta: i64, min_mins: i64, max_mins: i64) -> u64 {
@@ -53,21 +83,37 @@ fn step_secs(secs: u64, delta: i64, min_mins: i64, max_mins: i64) -> u64 {
     (mins + delta).clamp(min_mins, max_mins) as u64 * 60
 }
 
-/// The root view: the timer screen or the settings screen.
 struct Pomotrax {
     timer: Timer,
-    show_settings: bool,
+    screen: Screen,
+    compact: bool,
     always_on_top: bool,
+    sound_enabled: bool,
     theme_mode: ThemeMode,
+    history: Vec<HistoryEntry>,
+    focus_label: String,
+    editing: Option<EditTarget>,
+    edit_buffer: String,
+    export_note: Option<String>,
+    focus_handle: FocusHandle,
     tray: Receiver<TrayEvent>,
     quitting: bool,
 }
 
+impl Focusable for Pomotrax {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 impl Pomotrax {
-    fn new(cx: &mut Context<Self>, window: &Window, tray: Receiver<TrayEvent>) -> Self {
-        // One clock runs every 100 ms: it picks up tray events at once and
-        // ticks the timer once a second while it runs. It does not draw when
-        // nothing changed, so a paused app stays still.
+    fn new(
+        cx: &mut Context<Self>,
+        window: &Window,
+        tray: Receiver<TrayEvent>,
+        settings: AppSettings,
+    ) -> Self {
+        // One 100 ms loop handles tray events promptly and ticks the timer once per second.
         cx.spawn_in(window, async move |this, cx| {
             let mut tenths = 0u32;
             loop {
@@ -107,7 +153,10 @@ impl Pomotrax {
                     if tenths >= 10 {
                         tenths = 0;
                         if view.timer.is_running() {
+                            let finished_secs = view.timer.total_secs();
                             if let Some(finished) = view.timer.tick(1) {
+                                storage::append_history(finished, finished_secs, &view.focus_label);
+                                view.history = storage::load_history();
                                 view.alert(finished);
                             }
                             dirty = true;
@@ -120,7 +169,6 @@ impl Pomotrax {
                     true
                 });
                 if !matches!(updated, Ok(true)) {
-                    // The view is gone, so the window is closed. Stop the clock.
                     return;
                 }
             }
@@ -128,46 +176,317 @@ impl Pomotrax {
         .detach();
 
         Self {
-            timer: Timer::new(TimerConfig::default()),
-            show_settings: false,
-            always_on_top: true,
-            theme_mode: ThemeMode::Dark,
+            timer: Timer::new(settings.config),
+            screen: Screen::Timer,
+            compact: false,
+            always_on_top: settings.always_on_top,
+            sound_enabled: settings.sound_enabled,
+            theme_mode: settings.theme,
+            history: storage::load_history(),
+            focus_label: String::new(),
+            editing: None,
+            edit_buffer: String::new(),
+            export_note: None,
+            focus_handle: cx.focus_handle(),
             tray,
             quitting: false,
         }
+    }
+
+    fn save_settings(&self) {
+        storage::save_settings(&AppSettings {
+            config: self.timer.config(),
+            always_on_top: self.always_on_top,
+            sound_enabled: self.sound_enabled,
+            theme: self.theme_mode,
+        });
     }
 
     fn change_field(&mut self, field: Field, delta: i64) {
         let mut config = self.timer.config();
         field.adjust(&mut config, delta);
         self.timer.set_config(config);
+        self.save_settings();
     }
 
-    fn alert(&self, finished: Phase) {
-        let (title, text) = alert_text(finished, self.timer.phase(), self.timer.is_running());
-        alert::play_sound();
-        let _ = alert::notify(title, text);
+    fn apply_preset(&mut self, work_min: u64, short_min: u64) {
+        let mut config = self.timer.config();
+        config.work_secs = work_min * 60;
+        config.short_break_secs = short_min * 60;
+        self.timer.set_config(config);
+        self.editing = None;
+        self.save_settings();
     }
 
     fn toggle_auto_start(&mut self) {
         let mut config = self.timer.config();
         config.auto_start = !config.auto_start;
         self.timer.set_config(config);
+        self.save_settings();
     }
 
     fn toggle_always_on_top(&mut self, window: &mut Window) {
         self.always_on_top = !self.always_on_top;
         topmost::set_always_on_top(window, self.always_on_top);
+        self.save_settings();
+    }
+
+    fn toggle_sound(&mut self) {
+        self.sound_enabled = !self.sound_enabled;
+        self.save_settings();
+    }
+
+    fn toggle_theme(&mut self) {
+        self.theme_mode = match self.theme_mode {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        self.save_settings();
+    }
+
+    fn toggle_compact(&mut self, window: &mut Window) {
+        self.compact = !self.compact;
+        self.editing = None;
+        if self.compact {
+            self.screen = Screen::Timer;
+            window.resize(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)));
+        } else {
+            window.resize(size(px(FULL_WIDTH), px(FULL_HEIGHT)));
+        }
+    }
+
+    fn reset_defaults(&mut self, window: &mut Window) {
+        let defaults = AppSettings::default();
+        self.timer.set_config(defaults.config);
+        self.always_on_top = defaults.always_on_top;
+        self.sound_enabled = defaults.sound_enabled;
+        self.theme_mode = defaults.theme;
+        topmost::set_always_on_top(window, self.always_on_top);
+        self.editing = None;
+        self.save_settings();
+    }
+
+    fn start_edit(&mut self, target: EditTarget, initial: u64) {
+        self.editing = Some(target);
+        self.edit_buffer = initial.to_string();
+    }
+
+    fn commit_edit(&mut self) {
+        let Some(target) = self.editing.take() else {
+            return;
+        };
+        if target == EditTarget::FocusLabel {
+            self.focus_label = self.edit_buffer.trim().to_string();
+            self.edit_buffer.clear();
+            return;
+        }
+        if let Ok(val) = self.edit_buffer.parse::<u64>() {
+            match target {
+                EditTarget::Clock => {
+                    self.timer.set_current_minutes(val);
+                    self.save_settings();
+                }
+                EditTarget::Field(field) => {
+                    let mut config = self.timer.config();
+                    field.set_value(&mut config, val);
+                    self.timer.set_config(config);
+                    self.save_settings();
+                }
+                EditTarget::FocusLabel => {}
+            }
+        }
+        self.edit_buffer.clear();
+    }
+
+    fn cancel_edit(&mut self) {
+        self.editing = None;
+        self.edit_buffer.clear();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control;
+
+        if let Some(target) = self.editing {
+            match key {
+                "enter" => self.commit_edit(),
+                "escape" => self.cancel_edit(),
+                "backspace" => {
+                    self.edit_buffer.pop();
+                }
+                _ if target == EditTarget::FocusLabel => {
+                    if let Some(ch) = event.keystroke.key_char.as_deref() {
+                        if self.edit_buffer.len() < 40 && !ch.chars().any(|c| c.is_control()) {
+                            self.edit_buffer.push_str(ch);
+                        }
+                    } else if key == "space" && self.edit_buffer.len() < 40 {
+                        self.edit_buffer.push(' ');
+                    }
+                }
+                k if k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()) => {
+                    if self.edit_buffer.len() < 3 {
+                        self.edit_buffer.push_str(k);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        if ctrl && key == "m" {
+            self.toggle_compact(window);
+            cx.notify();
+            return;
+        }
+        if ctrl && key == "t" {
+            self.toggle_theme();
+            cx.notify();
+            return;
+        }
+
+        match key {
+            "space" if self.screen == Screen::Timer => {
+                self.timer.toggle();
+                cx.notify();
+            }
+            "s" if self.screen == Screen::Timer => {
+                self.timer.skip();
+                cx.notify();
+            }
+            "r" if self.screen == Screen::Timer => {
+                self.timer.reset();
+                cx.notify();
+            }
+            "escape" => {
+                if self.compact {
+                    self.toggle_compact(window);
+                } else if self.screen != Screen::Timer {
+                    self.screen = Screen::Timer;
+                }
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn alert(&self, finished: Phase) {
+        let (title, text) = alert_text(finished, self.timer.phase(), self.timer.is_running());
+        if self.sound_enabled {
+            alert::play_sound();
+        }
+        let _ = alert::notify(title, text);
+    }
+
+    fn compact_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
+        let phase = self.timer.phase();
+        let accent = theme.phase_accent(phase);
+        let progress = self.timer.progress();
+        let status = if self.timer.is_running() {
+            phase.label()
+        } else {
+            "Paused"
+        };
+
+        div()
+            .id("compact-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .bg(theme.background)
+            .cursor_pointer()
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.toggle_compact(window);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(10.0)).rounded_full().bg(accent))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted)
+                                    .child(status),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.text)
+                            .child(self.timer.formatted_remaining()),
+                    ),
+            )
+            .child(
+                div().w_full().h(px(4.0)).bg(theme.track).child(
+                    div()
+                        .h_full()
+                        .w(px(COMPACT_WIDTH * progress))
+                        .bg(accent),
+                ),
+            )
     }
 
     fn timer_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
         let phase = self.timer.phase();
         let accent = theme.phase_accent(phase);
-        let start_label = if self.timer.is_running() {
-            "Pause"
-        } else {
-            "Start"
+        let config = self.timer.config();
+        let running = self.timer.is_running();
+        let start_label = if running { "Pause" } else { "Start" };
+        let theme_label = match self.theme_mode {
+            ThemeMode::Dark => "Light",
+            ThemeMode::Light => "Dark",
         };
+        let forecast = if running {
+            format!("Ends at {}", storage::finish_time_hhmm(self.timer.remaining_secs()))
+        } else {
+            format!("Paused · {} min · Click clock to edit", self.timer.total_secs() / 60)
+        };
+
+        let is_editing_focus = self.editing == Some(EditTarget::FocusLabel);
+        let focus_text = if is_editing_focus {
+            if self.edit_buffer.is_empty() {
+                "Type focus label… (Enter)".to_string()
+            } else {
+                format!("{}|", self.edit_buffer)
+            }
+        } else if self.focus_label.is_empty() {
+            "Working on… (optional)".to_string()
+        } else {
+            self.focus_label.clone()
+        };
+
+        let is_editing_clock = self.editing == Some(EditTarget::Clock);
+        let clock_display = if is_editing_clock {
+            if self.edit_buffer.is_empty() {
+                "__ min".to_string()
+            } else {
+                format!("{} min", self.edit_buffer)
+            }
+        } else {
+            self.timer.formatted_remaining()
+        };
+
+        let work_mins = config.work_secs / 60;
+        let short_mins = config.short_break_secs / 60;
 
         div()
             .size_full()
@@ -182,6 +501,12 @@ impl Pomotrax {
                     .justify_between()
                     .child(
                         div()
+                            .px_3()
+                            .py_1()
+                            .rounded_full()
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
                             .flex()
                             .items_center()
                             .gap_2()
@@ -189,20 +514,81 @@ impl Pomotrax {
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
                                     .child(phase.label()),
                             ),
                     )
-                    .child(ghost_button(
-                        "open-settings",
-                        "Settings",
-                        theme,
-                        cx.listener(|view, _, _, cx| {
-                            view.show_settings = true;
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(ghost_button(
+                                "open-compact",
+                                "Mini",
+                                theme,
+                                cx.listener(|view, _, window, cx| {
+                                    view.toggle_compact(window);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(ghost_button(
+                                "open-history",
+                                "History",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.history = storage::load_history();
+                                    view.export_note = None;
+                                    view.screen = Screen::History;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(ghost_button(
+                                "quick-theme",
+                                theme_label,
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.toggle_theme();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(ghost_button(
+                                "open-settings",
+                                "Settings",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.editing = None;
+                                    view.screen = Screen::Settings;
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("focus-label-pill")
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(10.0))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(if is_editing_focus { accent } else { theme.border })
+                    .cursor_pointer()
+                    .text_center()
+                    .text_xs()
+                    .text_color(if is_editing_focus || !self.focus_label.is_empty() {
+                        theme.text
+                    } else {
+                        theme.muted
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.editing = Some(EditTarget::FocusLabel);
+                        view.edit_buffer = view.focus_label.clone();
+                        cx.notify();
+                    }))
+                    .child(focus_text),
             )
             .child(
                 div()
@@ -215,33 +601,134 @@ impl Pomotrax {
                     .child(
                         div()
                             .relative()
-                            .size(px(220.0))
+                            .size(px(244.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(progress_ring(self.timer.progress(), accent, theme.track))
                             .child(
                                 div()
+                                    .id("clock-edit-trigger")
                                     .absolute()
                                     .inset_0()
                                     .flex()
+                                    .flex_col()
                                     .items_center()
                                     .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        let mins = (view.timer.remaining_secs() / 60).max(1);
+                                        view.start_edit(EditTarget::Clock, mins);
+                                        cx.notify();
+                                    }))
                                     .child(
                                         div()
                                             .font_family("Consolas")
-                                            .text_size(px(52.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text)
-                                            .child(self.timer.formatted_remaining()),
-                                    ),
+                                            .text_size(if is_editing_clock { px(34.0) } else { px(56.0) })
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(if is_editing_clock { accent } else { theme.text })
+                                            .child(clock_display),
+                                    )
+                                    .when(is_editing_clock, |el| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted)
+                                                .child("Enter to apply · Esc to cancel"),
+                                        )
+                                    }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(forecast),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(nudge_button(
+                                "nudge-m5",
+                                "−5m",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.timer.adjust_remaining_mins(-5);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(nudge_button(
+                                "nudge-m1",
+                                "−1m",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.timer.adjust_remaining_mins(-1);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(nudge_button(
+                                "nudge-p1",
+                                "+1m",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.timer.adjust_remaining_mins(1);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(nudge_button(
+                                "nudge-p5",
+                                "+5m",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.timer.adjust_remaining_mins(5);
+                                    cx.notify();
+                                }),
+                            )),
                     )
                     .child(cycle_dots(
                         self.timer.work_periods_done(),
-                        self.timer.config().long_break_after,
+                        config.long_break_after,
                         accent,
                         theme,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(choice_button(
+                        "preset-25-5",
+                        "25 / 5",
+                        work_mins == 25 && short_mins == 5,
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.apply_preset(25, 5);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(choice_button(
+                        "preset-30-1",
+                        "30 / 1",
+                        work_mins == 30 && short_mins == 1,
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.apply_preset(30, 1);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(choice_button(
+                        "preset-50-10",
+                        "50 / 10",
+                        work_mins == 50 && short_mins == 10,
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.apply_preset(50, 10);
+                            cx.notify();
+                        }),
                     )),
             )
             .child(
@@ -261,7 +748,18 @@ impl Pomotrax {
                         )),
                     )
                     .child(
-                        div().w(px(110.0)).child(secondary_button(
+                        div().w(px(88.0)).child(secondary_button(
+                            "reset",
+                            "Reset",
+                            theme,
+                            cx.listener(|view, _, _, cx| {
+                                view.timer.reset();
+                                cx.notify();
+                            }),
+                        )),
+                    )
+                    .child(
+                        div().w(px(88.0)).child(secondary_button(
                             "skip",
                             "Skip",
                             theme,
@@ -274,6 +772,18 @@ impl Pomotrax {
             )
     }
 
+    fn field_value_text(&self, field: Field, current_val: u64, unit: &str) -> String {
+        if self.editing == Some(EditTarget::Field(field)) {
+            if self.edit_buffer.is_empty() {
+                format!("_ {unit}")
+            } else {
+                format!("{} {unit}", self.edit_buffer)
+            }
+        } else {
+            format!("{current_val} {unit}")
+        }
+    }
+
     fn settings_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
         let config = self.timer.config();
 
@@ -281,8 +791,8 @@ impl Pomotrax {
             .size_full()
             .flex()
             .flex_col()
-            .p_3()
-            .gap_2()
+            .p_5()
+            .gap_3()
             .child(
                 div()
                     .flex()
@@ -293,7 +803,8 @@ impl Pomotrax {
                         "← Back",
                         theme,
                         cx.listener(|view, _, _, cx| {
-                            view.show_settings = false;
+                            view.editing = None;
+                            view.screen = Screen::Timer;
                             cx.notify();
                         }),
                     ))
@@ -303,19 +814,35 @@ impl Pomotrax {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .child("Settings"),
-                    ),
+                    )
+                    .child(ghost_button(
+                        "reset-defaults",
+                        "Defaults",
+                        theme,
+                        cx.listener(|view, _, window, cx| {
+                            view.reset_defaults(window);
+                            cx.notify();
+                        }),
+                    )),
             )
-            .child(section_label("Durations", theme))
+            .child(section_label("Durations (click value to type)", theme))
             .child(
                 card(theme)
                     .child(stepper_row(
                         "work-minus",
+                        "work-val",
                         "work-plus",
                         "Work",
-                        format!("{} min", config.work_secs / 60),
+                        self.field_value_text(Field::Work, config.work_secs / 60, "min"),
+                        self.editing == Some(EditTarget::Field(Field::Work)),
                         theme,
                         cx.listener(|view, _, _, cx| {
                             view.change_field(Field::Work, -1);
+                            cx.notify();
+                        }),
+                        cx.listener(|view, _, _, cx| {
+                            let val = view.timer.config().work_secs / 60;
+                            view.start_edit(EditTarget::Field(Field::Work), val);
                             cx.notify();
                         }),
                         cx.listener(|view, _, _, cx| {
@@ -325,12 +852,23 @@ impl Pomotrax {
                     ))
                     .child(stepper_row(
                         "short-minus",
+                        "short-val",
                         "short-plus",
                         "Short break",
-                        format!("{} min", config.short_break_secs / 60),
+                        self.field_value_text(
+                            Field::ShortBreak,
+                            config.short_break_secs / 60,
+                            "min",
+                        ),
+                        self.editing == Some(EditTarget::Field(Field::ShortBreak)),
                         theme,
                         cx.listener(|view, _, _, cx| {
                             view.change_field(Field::ShortBreak, -1);
+                            cx.notify();
+                        }),
+                        cx.listener(|view, _, _, cx| {
+                            let val = view.timer.config().short_break_secs / 60;
+                            view.start_edit(EditTarget::Field(Field::ShortBreak), val);
                             cx.notify();
                         }),
                         cx.listener(|view, _, _, cx| {
@@ -340,12 +878,23 @@ impl Pomotrax {
                     ))
                     .child(stepper_row(
                         "long-minus",
+                        "long-val",
                         "long-plus",
                         "Long break",
-                        format!("{} min", config.long_break_secs / 60),
+                        self.field_value_text(
+                            Field::LongBreak,
+                            config.long_break_secs / 60,
+                            "min",
+                        ),
+                        self.editing == Some(EditTarget::Field(Field::LongBreak)),
                         theme,
                         cx.listener(|view, _, _, cx| {
                             view.change_field(Field::LongBreak, -1);
+                            cx.notify();
+                        }),
+                        cx.listener(|view, _, _, cx| {
+                            let val = view.timer.config().long_break_secs / 60;
+                            view.start_edit(EditTarget::Field(Field::LongBreak), val);
                             cx.notify();
                         }),
                         cx.listener(|view, _, _, cx| {
@@ -355,12 +904,23 @@ impl Pomotrax {
                     ))
                     .child(stepper_row(
                         "after-minus",
+                        "after-val",
                         "after-plus",
                         "Long break after",
-                        format!("{} work periods", config.long_break_after),
+                        self.field_value_text(
+                            Field::LongBreakAfter,
+                            config.long_break_after as u64,
+                            "cycles",
+                        ),
+                        self.editing == Some(EditTarget::Field(Field::LongBreakAfter)),
                         theme,
                         cx.listener(|view, _, _, cx| {
                             view.change_field(Field::LongBreakAfter, -1);
+                            cx.notify();
+                        }),
+                        cx.listener(|view, _, _, cx| {
+                            let val = view.timer.config().long_break_after as u64;
+                            view.start_edit(EditTarget::Field(Field::LongBreakAfter), val);
                             cx.notify();
                         }),
                         cx.listener(|view, _, _, cx| {
@@ -369,7 +929,7 @@ impl Pomotrax {
                         }),
                     )),
             )
-            .child(section_label("Behavior", theme))
+            .child(section_label("Behavior & Alerts", theme))
             .child(
                 card(theme)
                     .child(toggle_row(
@@ -391,7 +951,40 @@ impl Pomotrax {
                             view.toggle_always_on_top(window);
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .child(toggle_row(
+                        "sound-toggle",
+                        "End-of-period sound",
+                        self.sound_enabled,
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.toggle_sound();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .pt_1()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted)
+                                    .child("Preview chime & notification"),
+                            )
+                            .child(choice_button(
+                                "test-alert",
+                                "Test alert",
+                                false,
+                                theme,
+                                cx.listener(|view, _, _, _| {
+                                    view.alert(Phase::Work);
+                                }),
+                            )),
+                    ),
             )
             .child(section_label("Appearance", theme))
             .child(
@@ -401,51 +994,193 @@ impl Pomotrax {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .child(div().text_sm().text_color(theme.text).child("Theme"))
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(theme.text)
-                                .child("Theme"),
-                        )
-                        .child(
-                            div().flex().gap_1().child(
-                                choice_button(
+                                .flex()
+                                .gap_1()
+                                .child(choice_button(
                                     "theme-dark",
                                     "Dark",
                                     self.theme_mode == ThemeMode::Dark,
                                     theme,
                                     cx.listener(|view, _, _, cx| {
                                         view.theme_mode = ThemeMode::Dark;
+                                        view.save_settings();
                                         cx.notify();
                                     }),
-                                ),
-                            ).child(
-                                choice_button(
+                                ))
+                                .child(choice_button(
                                     "theme-light",
                                     "Light",
                                     self.theme_mode == ThemeMode::Light,
                                     theme,
                                     cx.listener(|view, _, _, cx| {
                                         view.theme_mode = ThemeMode::Light;
+                                        view.save_settings();
                                         cx.notify();
                                     }),
-                                ),
-                            ),
+                                )),
                         ),
                 ),
             )
     }
+
+    fn history_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
+        let mut list = div()
+            .id("history-scroll")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll();
+
+        if self.history.is_empty() {
+            list = list.child(
+                card(theme).child(
+                    div()
+                        .py_6()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .child("No completed periods yet."),
+                ),
+            );
+        } else {
+            for entry in &self.history {
+                let phase_color = match entry.phase.as_str() {
+                    "Work" => theme.work,
+                    "Short break" => theme.short_break,
+                    "Long break" => theme.long_break,
+                    _ => theme.accent,
+                };
+                list = list.child(
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(10.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().size(px(8.0)).rounded_full().bg(phase_color))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(match &entry.label {
+                                            Some(lbl) => format!("{} — {lbl}", entry.phase),
+                                            None => entry.phase.clone(),
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .child(format!("{} {}", entry.date, entry.time)),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(format!("{} min", entry.minutes)),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_5()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(ghost_button(
+                        "close-history",
+                        "← Back",
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.screen = Screen::Timer;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("History"),
+                    )
+                    .child(choice_button(
+                        "export-history",
+                        "Export .md",
+                        true,
+                        theme,
+                        cx.listener(|view, _, window, cx| {
+                            if let Some(dest) =
+                                dialog::save_markdown_dialog(window, "pomotrax-history.md")
+                            {
+                                view.export_note = match storage::export_history(&dest) {
+                                    Ok(()) => Some(format!("Exported to {}", dest.display())),
+                                    Err(err) => Some(format!("Export failed: {err}")),
+                                };
+                                cx.notify();
+                            }
+                        }),
+                    )),
+            )
+            .when_some(self.export_note.clone(), |el, note| {
+                el.child(div().text_xs().text_color(theme.accent).child(note))
+            })
+            .child(list)
+    }
 }
 
 impl Render for Pomotrax {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_handle.is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
         let theme = Palette::for_mode(self.theme_mode);
-        let content = if self.show_settings {
-            self.settings_view(cx, theme).into_any_element()
+        let content = if self.compact {
+            self.compact_view(cx, theme).into_any_element()
         } else {
-            self.timer_view(cx, theme).into_any_element()
+            match self.screen {
+                Screen::Timer => self.timer_view(cx, theme).into_any_element(),
+                Screen::Settings => self.settings_view(cx, theme).into_any_element(),
+                Screen::History => self.history_view(cx, theme).into_any_element(),
+            }
         };
-        div().size_full().bg(theme.background).child(content)
+        div()
+            .size_full()
+            .bg(theme.background)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .child(content)
     }
 }
 
@@ -472,8 +1207,8 @@ fn progress_ring(progress: f32, accent: Rgba, track: Rgba) -> impl IntoElement {
         |_, _, _| (),
         move |bounds, _, window, _| {
             let center = bounds.center();
-            let radius = (bounds.size.width.min(bounds.size.height) - px(12.0)) / 2.0;
-            let line_width = 10.0;
+            let radius = (bounds.size.width.min(bounds.size.height) - px(14.0)) / 2.0;
+            let line_width = 11.0;
 
             let mut draw_arc = |fraction: f32, color: Rgba| {
                 if fraction <= 0.0 {
@@ -488,8 +1223,7 @@ fn progress_ring(progress: f32, accent: Rgba, track: Rgba) -> impl IntoElement {
                     }),
                 );
                 for i in 0..=steps {
-                    let angle = -FRAC_PI_2
-                        + fraction * TAU * (i as f32 / steps as f32);
+                    let angle = -FRAC_PI_2 + fraction * TAU * (i as f32 / steps as f32);
                     let pos = point(
                         center.x + radius * angle.cos(),
                         center.y + radius * angle.sin(),
@@ -542,9 +1276,9 @@ fn card(theme: Palette) -> gpui::Div {
         .w_full()
         .flex()
         .flex_col()
-        .gap_1()
-        .p_2()
-        .rounded(px(12.0))
+        .gap_2()
+        .p_3()
+        .rounded(px(14.0))
         .bg(theme.surface)
         .border_1()
         .border_color(theme.border)
@@ -567,7 +1301,7 @@ fn primary_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .h(px(44.0))
+        .h(px(46.0))
         .flex()
         .items_center()
         .justify_center()
@@ -591,7 +1325,7 @@ fn secondary_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .h(px(44.0))
+        .h(px(46.0))
         .flex()
         .items_center()
         .justify_center()
@@ -629,27 +1363,49 @@ fn ghost_button(
         .child(label)
 }
 
+fn nudge_button(
+    id: &'static str,
+    label: &'static str,
+    theme: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded(px(8.0))
+        .bg(theme.surface)
+        .border_1()
+        .border_color(theme.border)
+        .hover(move |style| style.bg(theme.surface_hover))
+        .active(move |style| style.bg(theme.surface_pressed))
+        .cursor_pointer()
+        .text_color(theme.muted)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .on_click(on_click)
+        .child(label)
+}
+
 fn stepper_row(
     minus_id: &'static str,
+    val_id: &'static str,
     plus_id: &'static str,
     label: &'static str,
     value: String,
+    is_editing: bool,
     theme: Palette,
     on_minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_edit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
         .w_full()
-        .h(px(28.0))
+        .h(px(34.0))
         .flex()
         .items_center()
         .justify_between()
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.text)
-                .child(label),
-        )
+        .child(div().text_sm().text_color(theme.text).child(label))
         .child(
             div()
                 .flex()
@@ -658,10 +1414,27 @@ fn stepper_row(
                 .child(icon_button(minus_id, "−", theme, on_minus))
                 .child(
                     div()
+                        .id(val_id)
                         .min_w(px(92.0))
-                        .text_right()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(8.0))
+                        .bg(if is_editing {
+                            theme.surface_hover
+                        } else {
+                            theme.surface
+                        })
+                        .border_1()
+                        .border_color(if is_editing {
+                            theme.accent
+                        } else {
+                            theme.border
+                        })
+                        .cursor_pointer()
+                        .text_center()
                         .text_sm()
-                        .text_color(theme.text)
+                        .text_color(if is_editing { theme.accent } else { theme.text })
+                        .on_click(on_edit)
                         .child(value),
                 )
                 .child(icon_button(plus_id, "+", theme, on_plus)),
@@ -677,16 +1450,11 @@ fn toggle_row(
 ) -> impl IntoElement {
     div()
         .w_full()
-        .h(px(28.0))
+        .h(px(32.0))
         .flex()
         .items_center()
         .justify_between()
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.text)
-                .child(label),
-        )
+        .child(div().text_sm().text_color(theme.text).child(label))
         .child(toggle_switch(id, on, theme, on_click))
 }
 
@@ -700,8 +1468,8 @@ fn toggle_switch(
     div()
         .id(id)
         .relative()
-        .w(px(40.0))
-        .h(px(22.0))
+        .w(px(42.0))
+        .h(px(24.0))
         .rounded_full()
         .bg(track)
         .cursor_pointer()
@@ -709,8 +1477,8 @@ fn toggle_switch(
         .child(
             div()
                 .absolute()
-                .top(px(2.0))
-                .left(if on { px(20.0) } else { px(2.0) })
+                .top(px(3.0))
+                .left(if on { px(21.0) } else { px(3.0) })
                 .size(px(18.0))
                 .rounded_full()
                 .bg(if on { theme.on_accent } else { theme.text }),
@@ -726,7 +1494,7 @@ fn choice_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .px_2()
+        .px_3()
         .py_1()
         .rounded(px(8.0))
         .bg(if selected {
@@ -742,7 +1510,7 @@ fn choice_button(
             theme.text
         })
         .text_xs()
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .on_click(on_click)
         .child(label)
 }
@@ -755,8 +1523,8 @@ fn icon_button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .w(px(24.0))
-        .h(px(24.0))
+        .w(px(30.0))
+        .h(px(30.0))
         .flex()
         .items_center()
         .justify_center()
@@ -767,21 +1535,21 @@ fn icon_button(
         .cursor_pointer()
         .text_color(theme.text)
         .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
         .on_click(on_click)
         .child(label)
 }
 
 fn main() {
-    // The tray thread sends events here; the UI thread picks them up.
+    let settings = storage::load_settings();
     let (tray_sender, tray_receiver) = mpsc::channel();
     tray::start(tray_sender);
 
     application()
-        // The close button hides the window to the tray. Only the tray menu
-        // exits the app, with an explicit quit.
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(380.0), px(440.0)), cx);
+            let bounds = Bounds::centered(None, size(px(FULL_WIDTH), px(FULL_HEIGHT)), cx);
+            let initial_settings = settings.clone();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -791,16 +1559,13 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
-                    // The decisions file says: always on top by default.
-                    topmost::set_always_on_top(window, true);
-                    // Close hides the window; the process and timer stay alive.
+                move |window, cx| {
+                    topmost::set_always_on_top(window, initial_settings.always_on_top);
                     window.on_window_should_close(cx, |window, _cx| {
-                        eprintln!("should_close called");
                         topmost::hide(window);
                         false
                     });
-                    cx.new(|cx| Pomotrax::new(cx, window, tray_receiver))
+                    cx.new(|cx| Pomotrax::new(cx, window, tray_receiver, initial_settings))
                 },
             )
             .detach_and_log_err(cx);

@@ -96,7 +96,6 @@ impl Timer {
         (1.0 - self.remaining_secs as f32 / total).clamp(0.0, 1.0)
     }
 
-    #[cfg(test)]
     pub fn remaining_secs(&self) -> u64 {
         self.remaining_secs
     }
@@ -153,6 +152,50 @@ impl Timer {
         self.phase = self.next_phase();
         self.remaining_secs = self.phase_secs();
         self.phase_total_secs = self.remaining_secs;
+    }
+
+    /// Pause and restore the current phase to its full length.
+    pub fn reset(&mut self) {
+        self.running = false;
+        self.remaining_secs = self.phase_secs();
+        self.phase_total_secs = self.remaining_secs;
+    }
+
+    /// Set the current phase length in minutes and apply it immediately.
+    pub fn set_current_minutes(&mut self, mins: u64) {
+        let secs = match self.phase {
+            Phase::Work => {
+                let s = mins.clamp(1, 180) * 60;
+                self.config.work_secs = s;
+                s
+            }
+            Phase::ShortBreak => {
+                let s = mins.clamp(1, 60) * 60;
+                self.config.short_break_secs = s;
+                s
+            }
+            Phase::LongBreak => {
+                let s = mins.clamp(1, 90) * 60;
+                self.config.long_break_secs = s;
+                s
+            }
+        };
+        self.remaining_secs = secs;
+        self.phase_total_secs = secs;
+    }
+
+    /// Nudge the remaining time by `delta_mins` (at least 1 minute remaining).
+    pub fn adjust_remaining_mins(&mut self, delta_mins: i64) {
+        let max_secs = match self.phase {
+            Phase::Work => 180 * 60,
+            Phase::ShortBreak => 60 * 60,
+            Phase::LongBreak => 90 * 60,
+        };
+        let next = (self.remaining_secs as i64 + delta_mins * 60).clamp(60, max_secs) as u64;
+        self.remaining_secs = next;
+        if self.remaining_secs > self.phase_total_secs {
+            self.phase_total_secs = self.remaining_secs;
+        }
     }
 
     fn finish_phase(&mut self) {
@@ -372,5 +415,35 @@ mod tests {
         timer.start();
         let _ = timer.tick(29 * 60 + 30);
         assert_eq!(timer.formatted_remaining(), "00:30");
+    }
+
+    #[test]
+    fn reset_pauses_and_restores_full_phase_length() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.start();
+        let _ = timer.tick(120);
+        timer.reset();
+        assert!(!timer.is_running());
+        assert_eq!(timer.phase(), Phase::Work);
+        assert_eq!(timer.remaining_secs(), 30 * 60);
+    }
+
+    #[test]
+    fn set_current_minutes_updates_phase_and_config() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.set_current_minutes(45);
+        assert_eq!(timer.remaining_secs(), 45 * 60);
+        assert_eq!(timer.total_secs(), 45 * 60);
+        assert_eq!(timer.config().work_secs, 45 * 60);
+    }
+
+    #[test]
+    fn adjust_remaining_mins_clamps_and_updates_total() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.adjust_remaining_mins(5);
+        assert_eq!(timer.remaining_secs(), 35 * 60);
+        assert_eq!(timer.total_secs(), 35 * 60);
+        timer.adjust_remaining_mins(-100);
+        assert_eq!(timer.remaining_secs(), 60);
     }
 }
