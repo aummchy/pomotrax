@@ -15,9 +15,17 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_COMMAND: u32 = 0x0111;
 const WM_APP: u32 = 0x8000;
 const WM_NULL: u32 = 0x0000;
+const WM_HOTKEY: u32 = 0x0312;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
+const WM_SET_HOTKEY: u32 = WM_APP + 2;
 const WM_LBUTTONUP: usize = 0x0202;
 const WM_RBUTTONUP: usize = 0x0205;
+
+const HOTKEY_ID: i32 = 1;
+const MOD_ALT: u32 = 0x0001;
+const MOD_CONTROL: u32 = 0x0002;
+const MOD_NOREPEAT: u32 = 0x4000;
+const VK_SPACE: u32 = 0x20;
 
 const NIM_ADD: u32 = 0x0000;
 const NIM_DELETE: u32 = 0x0002;
@@ -160,6 +168,8 @@ unsafe extern "system" {
     ) -> *mut c_void;
     fn DestroyIcon(icon: *mut c_void) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn RegisterHotKey(hwnd: *mut c_void, id: i32, modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(hwnd: *mut c_void, id: i32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -176,6 +186,8 @@ unsafe extern "system" {
 static SENDER: OnceLock<Mutex<Sender<TrayEvent>>> = OnceLock::new();
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static HOTKEY_ENABLED: AtomicBool = AtomicBool::new(false);
+static TIP_TEXT: Mutex<String> = Mutex::new(String::new());
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 fn wide(text: &str) -> Vec<u16> {
@@ -219,11 +231,45 @@ pub fn set_running(running: bool) {
     if RUNNING.swap(running, Ordering::Relaxed) != running {
         let hwnd = TRAY_HWND.load(Ordering::SeqCst);
         if hwnd != 0 {
-            // Ask the tray thread to rewrite the tooltip.
             // SAFETY: the handle is valid while the tray thread runs.
             unsafe {
                 PostMessageW(hwnd as *mut c_void, TRAY_MESSAGE, 0, 0);
             }
+        }
+    }
+}
+
+/// Update the tray hover tooltip (no-op if unchanged).
+pub fn set_tooltip(text: &str) {
+    let changed = if let Ok(mut tip) = TIP_TEXT.lock() {
+        if tip.as_str() == text {
+            false
+        } else {
+            *tip = text.to_string();
+            true
+        }
+    } else {
+        false
+    };
+    if changed {
+        let hwnd = TRAY_HWND.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            // SAFETY: the handle is valid while the tray thread runs.
+            unsafe {
+                PostMessageW(hwnd as *mut c_void, TRAY_MESSAGE, 0, 0);
+            }
+        }
+    }
+}
+
+/// Enable or disable the global `Ctrl+Alt+Space` start/pause hotkey.
+pub fn set_global_hotkey(enabled: bool) {
+    HOTKEY_ENABLED.store(enabled, Ordering::SeqCst);
+    let hwnd = TRAY_HWND.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        // SAFETY: the handle is valid while the tray thread runs.
+        unsafe {
+            PostMessageW(hwnd as *mut c_void, WM_SET_HOTKEY, enabled as usize, 0);
         }
     }
 }
@@ -285,12 +331,22 @@ fn run() {
         let added = Shell_NotifyIconW(NIM_ADD, &mut data);
         eprintln!("tray: Shell_NotifyIconW add={added} icon_empty={}", icon.is_null());
 
+        if HOTKEY_ENABLED.load(Ordering::SeqCst) {
+            let _ = RegisterHotKey(
+                hwnd,
+                HOTKEY_ID,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                VK_SPACE,
+            );
+        }
+
         let mut msg: Msg = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         Shell_NotifyIconW(NIM_DELETE, &mut data);
         if !icon.is_null() {
             DestroyIcon(icon);
@@ -300,7 +356,13 @@ fn run() {
 }
 
 fn write_tip(data: &mut NotifyIconDataW) {
-    let tip = wide("Pomotrax");
+    let text = TIP_TEXT
+        .lock()
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.clone())
+        .unwrap_or_else(|| "Pomotrax".to_string());
+    let tip = wide(&text);
     data.sz_tip = [0; 128];
     for (slot, unit) in data.sz_tip.iter_mut().zip(tip.iter()) {
         *slot = *unit;
@@ -376,6 +438,28 @@ unsafe extern "system" fn window_proc(
                 send(TrayEvent::ToggleWindow);
             } else if event == WM_RBUTTONUP {
                 show_menu(hwnd);
+            }
+            0
+        }
+        WM_SET_HOTKEY => {
+            // SAFETY: called on the tray window's owning thread.
+            unsafe {
+                if wparam != 0 {
+                    let _ = RegisterHotKey(
+                        hwnd,
+                        HOTKEY_ID,
+                        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                        VK_SPACE,
+                    );
+                } else {
+                    let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+                }
+            }
+            0
+        }
+        WM_HOTKEY => {
+            if wparam as i32 == HOTKEY_ID {
+                send(TrayEvent::StartPause);
             }
             0
         }

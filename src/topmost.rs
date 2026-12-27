@@ -1,5 +1,8 @@
 //! Win32 window helpers that GPUI does not give us: always on top, hide, show.
 
+use std::cell::Cell;
+use std::ffi::c_void;
+
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -89,4 +92,102 @@ pub fn is_visible(window: &Window) -> bool {
         // SAFETY: hwnd is a live window handle.
         unsafe { IsWindowVisible(hwnd) != 0 }
     })
+}
+
+const CLSCTX_INPROC_SERVER: u32 = 1;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const TBPF_NORMAL: i32 = 2;
+const TBPF_PAUSED: i32 = 8;
+
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+const CLSID_TASKBAR_LIST: Guid = Guid {
+    data1: 0x56FD_F344,
+    data2: 0xFD6D,
+    data3: 0x11D0,
+    data4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
+};
+
+const IID_ITASKBAR_LIST3: Guid = Guid {
+    data1: 0xEA1A_FB91,
+    data2: 0x9E28,
+    data3: 0x4B86,
+    data4: [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF],
+};
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+    fn CoCreateInstance(
+        rclsid: *const Guid,
+        outer: *mut c_void,
+        cls_ctx: u32,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> i32;
+}
+
+fn taskbar_list() -> Option<*mut c_void> {
+    thread_local! {
+        static TASKBAR: Cell<usize> = const { Cell::new(0) };
+    }
+    TASKBAR.with(|cell| {
+        let cached = cell.get();
+        if cached != 0 {
+            return Some(cached as *mut c_void);
+        }
+        // SAFETY: COM is initialized on this STA thread and ITaskbarList3 is queried by IID.
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let mut ptr: *mut c_void = std::ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_TASKBAR_LIST,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ITASKBAR_LIST3,
+                &mut ptr,
+            );
+            if hr < 0 || ptr.is_null() {
+                return None;
+            }
+            // Vtable slot 3 = ITaskbarList::HrInit(this)
+            let vtbl = *(ptr as *const *const usize);
+            let hr_init: unsafe extern "system" fn(*mut c_void) -> i32 =
+                std::mem::transmute(*vtbl.add(3));
+            if hr_init(ptr) < 0 {
+                return None;
+            }
+            cell.set(ptr as usize);
+            Some(ptr)
+        }
+    })
+}
+
+/// Update the Windows taskbar button progress bar for `window`.
+pub fn set_taskbar_progress(window: &Window, progress: f32, running: bool) {
+    let Some(hwnd) = hwnd(window) else {
+        return;
+    };
+    let Some(tb) = taskbar_list() else {
+        return;
+    };
+    let completed = (progress.clamp(0.0, 1.0) * 1000.0) as u64;
+    let state = if running { TBPF_NORMAL } else { TBPF_PAUSED };
+    // SAFETY: `tb` is an initialized ITaskbarList3 pointer on the UI thread;
+    // slots 9 (SetProgressValue) and 10 (SetProgressState) match the Windows SDK vtable.
+    unsafe {
+        let vtbl = *(tb as *const *const usize);
+        let set_val: unsafe extern "system" fn(*mut c_void, *mut c_void, u64, u64) -> i32 =
+            std::mem::transmute(*vtbl.add(9));
+        let set_state: unsafe extern "system" fn(*mut c_void, *mut c_void, i32) -> i32 =
+            std::mem::transmute(*vtbl.add(10));
+        let _ = set_val(tb, hwnd, completed, 1000);
+        let _ = set_state(tb, hwnd, state);
+    }
 }

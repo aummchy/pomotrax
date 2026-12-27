@@ -26,11 +26,52 @@ unsafe extern "system" {
     fn GetLocalTime(system_time: *mut SystemTime);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundKind {
+    Chime,
+    Bell,
+    Pulse,
+    Custom,
+}
+
+impl SoundKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            SoundKind::Chime => "Chime",
+            SoundKind::Bell => "Bell",
+            SoundKind::Pulse => "Pulse",
+            SoundKind::Custom => "Custom",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SoundKind::Chime => "chime",
+            SoundKind::Bell => "bell",
+            SoundKind::Pulse => "pulse",
+            SoundKind::Custom => "custom",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "chime" => Some(SoundKind::Chime),
+            "bell" => Some(SoundKind::Bell),
+            "pulse" => Some(SoundKind::Pulse),
+            "custom" => Some(SoundKind::Custom),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSettings {
     pub config: TimerConfig,
     pub always_on_top: bool,
     pub sound_enabled: bool,
+    pub sound_kind: SoundKind,
+    pub custom_sound_path: String,
+    pub global_hotkey: bool,
     pub theme: ThemeMode,
 }
 
@@ -40,6 +81,9 @@ impl Default for AppSettings {
             config: TimerConfig::default(),
             always_on_top: true,
             sound_enabled: true,
+            sound_kind: SoundKind::Chime,
+            custom_sound_path: String::new(),
+            global_hotkey: false,
             theme: ThemeMode::Dark,
         }
     }
@@ -127,6 +171,24 @@ pub fn export_history(dest: &Path) -> std::io::Result<()> {
     fs::write(dest, content)
 }
 
+/// Return `(work_minutes, work_sessions)` completed today.
+pub fn today_summary(entries: &[HistoryEntry]) -> (u64, u32) {
+    let (today, _) = local_date_time();
+    summary_for_date(entries, &today)
+}
+
+fn summary_for_date(entries: &[HistoryEntry], date: &str) -> (u64, u32) {
+    let mut mins = 0u64;
+    let mut count = 0u32;
+    for entry in entries {
+        if entry.date == date && entry.phase == "Work" {
+            mins += entry.minutes;
+            count += 1;
+        }
+    }
+    (mins, count)
+}
+
 /// Format the local finish time (`HH:MM`) `secs_ahead` from now.
 pub fn finish_time_hhmm(secs_ahead: u64) -> String {
     let now = local_system_time();
@@ -207,6 +269,19 @@ fn parse_settings(text: &str) -> AppSettings {
                     out.sound_enabled = b;
                 }
             }
+            "sound_kind" => {
+                if let Some(kind) = SoundKind::from_str(val) {
+                    out.sound_kind = kind;
+                }
+            }
+            "custom_sound_path" => {
+                out.custom_sound_path = val.to_string();
+            }
+            "global_hotkey" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    out.global_hotkey = b;
+                }
+            }
             "theme" => match val.to_ascii_lowercase().as_str() {
                 "light" => out.theme = ThemeMode::Light,
                 "dark" => out.theme = ThemeMode::Dark,
@@ -245,6 +320,9 @@ fn format_settings(s: &AppSettings) -> String {
          auto_start: {}\n\
          always_on_top: {}\n\
          sound_enabled: {}\n\
+         sound_kind: {}\n\
+         custom_sound_path: {}\n\
+         global_hotkey: {}\n\
          theme: {theme}\n",
         s.config.work_secs / 60,
         s.config.short_break_secs / 60,
@@ -253,6 +331,9 @@ fn format_settings(s: &AppSettings) -> String {
         s.config.auto_start,
         s.always_on_top,
         s.sound_enabled,
+        s.sound_kind.as_str(),
+        s.custom_sound_path,
+        s.global_hotkey,
     )
 }
 
@@ -308,10 +389,48 @@ mod tests {
             },
             always_on_top: false,
             sound_enabled: false,
+            sound_kind: SoundKind::Bell,
+            custom_sound_path: r"C:\Sounds\bell.wav".into(),
+            global_hotkey: true,
             theme: ThemeMode::Light,
         };
         let md = format_settings(&settings);
         assert_eq!(parse_settings(&md), settings);
+    }
+
+    #[test]
+    fn summarizes_work_for_a_given_date() {
+        let entries = vec![
+            HistoryEntry {
+                date: "2026-12-27".into(),
+                time: "10:00".into(),
+                phase: "Work".into(),
+                minutes: 30,
+                label: None,
+            },
+            HistoryEntry {
+                date: "2026-12-27".into(),
+                time: "10:31".into(),
+                phase: "Short break".into(),
+                minutes: 1,
+                label: None,
+            },
+            HistoryEntry {
+                date: "2026-12-27".into(),
+                time: "11:00".into(),
+                phase: "Work".into(),
+                minutes: 25,
+                label: Some("Docs".into()),
+            },
+            HistoryEntry {
+                date: "2026-12-26".into(),
+                time: "15:00".into(),
+                phase: "Work".into(),
+                minutes: 50,
+                label: None,
+            },
+        ];
+        assert_eq!(summary_for_date(&entries, "2026-12-27"), (55, 2));
     }
 
     #[test]

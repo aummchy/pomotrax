@@ -18,14 +18,14 @@ use gpui::{
     prelude::FluentBuilder, px, size,
 };
 use gpui_platform::application;
-use storage::{AppSettings, HistoryEntry};
+use storage::{AppSettings, HistoryEntry, SoundKind};
 use theme::{Palette, ThemeMode};
 use timer::{Phase, Timer, TimerConfig};
 use tray::TrayEvent;
 
 const FULL_WIDTH: f32 = 460.0;
-const FULL_HEIGHT: f32 = 580.0;
-const COMPACT_WIDTH: f32 = 210.0;
+const FULL_HEIGHT: f32 = 600.0;
+const COMPACT_WIDTH: f32 = 264.0;
 const COMPACT_HEIGHT: f32 = 76.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +89,9 @@ struct Pomotrax {
     compact: bool,
     always_on_top: bool,
     sound_enabled: bool,
+    sound_kind: SoundKind,
+    custom_sound_path: String,
+    global_hotkey: bool,
     theme_mode: ThemeMode,
     history: Vec<HistoryEntry>,
     focus_label: String,
@@ -163,7 +166,17 @@ impl Pomotrax {
                         }
                     }
                     tray::set_running(view.timer.is_running());
+                    tray::set_tooltip(&format!(
+                        "Pomotrax — {} · {}",
+                        view.timer.phase().label(),
+                        view.timer.formatted_remaining()
+                    ));
                     if dirty {
+                        topmost::set_taskbar_progress(
+                            window,
+                            view.timer.progress(),
+                            view.timer.is_running(),
+                        );
                         cx.notify();
                     }
                     true
@@ -175,12 +188,18 @@ impl Pomotrax {
         })
         .detach();
 
+        topmost::set_taskbar_progress(window, 0.0, false);
+        tray::set_global_hotkey(settings.global_hotkey);
+
         Self {
             timer: Timer::new(settings.config),
             screen: Screen::Timer,
             compact: false,
             always_on_top: settings.always_on_top,
             sound_enabled: settings.sound_enabled,
+            sound_kind: settings.sound_kind,
+            custom_sound_path: settings.custom_sound_path,
+            global_hotkey: settings.global_hotkey,
             theme_mode: settings.theme,
             history: storage::load_history(),
             focus_label: String::new(),
@@ -198,6 +217,9 @@ impl Pomotrax {
             config: self.timer.config(),
             always_on_top: self.always_on_top,
             sound_enabled: self.sound_enabled,
+            sound_kind: self.sound_kind,
+            custom_sound_path: self.custom_sound_path.clone(),
+            global_hotkey: self.global_hotkey,
             theme: self.theme_mode,
         });
     }
@@ -236,6 +258,17 @@ impl Pomotrax {
         self.save_settings();
     }
 
+    fn toggle_global_hotkey(&mut self) {
+        self.global_hotkey = !self.global_hotkey;
+        tray::set_global_hotkey(self.global_hotkey);
+        self.save_settings();
+    }
+
+    fn set_sound_kind(&mut self, kind: SoundKind) {
+        self.sound_kind = kind;
+        self.save_settings();
+    }
+
     fn toggle_theme(&mut self) {
         self.theme_mode = match self.theme_mode {
             ThemeMode::Dark => ThemeMode::Light,
@@ -260,8 +293,12 @@ impl Pomotrax {
         self.timer.set_config(defaults.config);
         self.always_on_top = defaults.always_on_top;
         self.sound_enabled = defaults.sound_enabled;
+        self.sound_kind = defaults.sound_kind;
+        self.custom_sound_path = defaults.custom_sound_path;
+        self.global_hotkey = defaults.global_hotkey;
         self.theme_mode = defaults.theme;
         topmost::set_always_on_top(window, self.always_on_top);
+        tray::set_global_hotkey(self.global_hotkey);
         self.editing = None;
         self.save_settings();
     }
@@ -378,7 +415,7 @@ impl Pomotrax {
     fn alert(&self, finished: Phase) {
         let (title, text) = alert_text(finished, self.timer.phase(), self.timer.is_running());
         if self.sound_enabled {
-            alert::play_sound();
+            alert::play_sound(self.sound_kind, &self.custom_sound_path);
         }
         let _ = alert::notify(title, text);
     }
@@ -387,11 +424,7 @@ impl Pomotrax {
         let phase = self.timer.phase();
         let accent = theme.phase_accent(phase);
         let progress = self.timer.progress();
-        let status = if self.timer.is_running() {
-            phase.label()
-        } else {
-            "Paused"
-        };
+        let toggle_icon = if self.timer.is_running() { "⏸" } else { "▶" };
 
         div()
             .id("compact-root")
@@ -400,11 +433,6 @@ impl Pomotrax {
             .flex_col()
             .justify_between()
             .bg(theme.background)
-            .cursor_pointer()
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.toggle_compact(window);
-                cx.notify();
-            }))
             .child(
                 div()
                     .flex_1()
@@ -420,19 +448,45 @@ impl Pomotrax {
                             .child(div().size(px(10.0)).rounded_full().bg(accent))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted)
-                                    .child(status),
+                                    .font_family("Consolas")
+                                    .text_size(px(26.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.text)
+                                    .child(self.timer.formatted_remaining()),
                             ),
                     )
                     .child(
                         div()
-                            .font_family("Consolas")
-                            .text_size(px(28.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.text)
-                            .child(self.timer.formatted_remaining()),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icon_button(
+                                "mini-toggle",
+                                toggle_icon,
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.timer.toggle();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(icon_button(
+                                "mini-skip",
+                                "⏭",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.timer.skip();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(icon_button(
+                                "mini-expand",
+                                "↗",
+                                theme,
+                                cx.listener(|view, _, window, cx| {
+                                    view.toggle_compact(window);
+                                    cx.notify();
+                                }),
+                            )),
                     ),
             )
             .child(
@@ -953,6 +1007,16 @@ impl Pomotrax {
                         }),
                     ))
                     .child(toggle_row(
+                        "hotkey-toggle",
+                        "Global hotkey (Ctrl+Alt+Space)",
+                        self.global_hotkey,
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.toggle_global_hotkey();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(toggle_row(
                         "sound-toggle",
                         "End-of-period sound",
                         self.sound_enabled,
@@ -962,6 +1026,63 @@ impl Pomotrax {
                             cx.notify();
                         }),
                     ))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_sm().text_color(theme.text).child("Alert tone"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(choice_button(
+                                        "tone-chime",
+                                        "Chime",
+                                        self.sound_kind == SoundKind::Chime,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.set_sound_kind(SoundKind::Chime);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(choice_button(
+                                        "tone-bell",
+                                        "Bell",
+                                        self.sound_kind == SoundKind::Bell,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.set_sound_kind(SoundKind::Bell);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(choice_button(
+                                        "tone-pulse",
+                                        "Pulse",
+                                        self.sound_kind == SoundKind::Pulse,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.set_sound_kind(SoundKind::Pulse);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(choice_button(
+                                        "tone-custom",
+                                        "WAV…",
+                                        self.sound_kind == SoundKind::Custom,
+                                        theme,
+                                        cx.listener(|view, _, window, cx| {
+                                            if let Some(path) = dialog::open_wav_dialog(window) {
+                                                view.custom_sound_path =
+                                                    path.to_string_lossy().to_string();
+                                                view.set_sound_kind(SoundKind::Custom);
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )),
+                            ),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -1027,6 +1148,14 @@ impl Pomotrax {
     }
 
     fn history_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
+        let (today_mins, today_count) = storage::today_summary(&self.history);
+        let summary_text = format!(
+            "Today: {} · {} work {}",
+            format_hours_mins(today_mins),
+            today_count,
+            if today_count == 1 { "session" } else { "sessions" }
+        );
+
         let mut list = div()
             .id("history-scroll")
             .flex_1()
@@ -1156,6 +1285,20 @@ impl Pomotrax {
             .when_some(self.export_note.clone(), |el, note| {
                 el.child(div().text_xs().text_color(theme.accent).child(note))
             })
+            .child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.0))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.accent)
+                    .child(summary_text),
+            )
             .child(list)
     }
 }
@@ -1181,6 +1324,14 @@ impl Render for Pomotrax {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(content)
+    }
+}
+
+fn format_hours_mins(mins: u64) -> String {
+    if mins >= 60 {
+        format!("{}h {}m", mins / 60, mins % 60)
+    } else {
+        format!("{mins}m")
     }
 }
 
