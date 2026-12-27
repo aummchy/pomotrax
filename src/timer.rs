@@ -48,6 +48,7 @@ pub struct Timer {
     config: TimerConfig,
     phase: Phase,
     remaining_secs: u64,
+    phase_total_secs: u64,
     running: bool,
     work_periods_done: u32,
 }
@@ -58,6 +59,7 @@ impl Timer {
             config,
             phase: Phase::Work,
             remaining_secs: config.work_secs,
+            phase_total_secs: config.work_secs,
             running: false,
             work_periods_done: 0,
         }
@@ -75,11 +77,23 @@ impl Timer {
         self.config = config;
         if at_full_length {
             self.remaining_secs = self.phase_secs();
+            self.phase_total_secs = self.remaining_secs;
         }
     }
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// Length of the current period at its start (for the progress ring).
+    pub fn total_secs(&self) -> u64 {
+        self.phase_total_secs
+    }
+
+    /// Fraction of the current period that has elapsed, from 0.0 to 1.0.
+    pub fn progress(&self) -> f32 {
+        let total = self.total_secs().max(1) as f32;
+        (1.0 - self.remaining_secs as f32 / total).clamp(0.0, 1.0)
     }
 
     #[cfg(test)]
@@ -91,7 +105,6 @@ impl Timer {
         self.running
     }
 
-    #[cfg(test)]
     pub fn work_periods_done(&self) -> u32 {
         self.work_periods_done
     }
@@ -139,6 +152,7 @@ impl Timer {
     pub fn skip(&mut self) {
         self.phase = self.next_phase();
         self.remaining_secs = self.phase_secs();
+        self.phase_total_secs = self.remaining_secs;
     }
 
     fn finish_phase(&mut self) {
@@ -147,6 +161,7 @@ impl Timer {
         }
         self.phase = self.next_phase();
         self.remaining_secs = self.phase_secs();
+        self.phase_total_secs = self.remaining_secs;
         self.running = self.config.auto_start;
     }
 
@@ -323,6 +338,31 @@ mod tests {
         timer.start();
         timer.skip(); // work period skipped, so only the break can finish
         assert_eq!(timer.tick(60), Some(Phase::ShortBreak));
+    }
+
+    #[test]
+    fn progress_tracks_the_current_period() {
+        let mut timer = Timer::new(TimerConfig::default());
+        assert_eq!(timer.total_secs(), 30 * 60);
+        assert_eq!(timer.progress(), 0.0);
+        timer.start();
+        let _ = timer.tick(15 * 60);
+        assert!((timer.progress() - 0.5).abs() < 0.001);
+        let _ = timer.tick(timer.remaining_secs());
+        assert_eq!(timer.total_secs(), 60);
+        assert_eq!(timer.progress(), 0.0);
+    }
+
+    #[test]
+    fn new_length_updates_total_before_start() {
+        let mut timer = Timer::new(TimerConfig::default());
+        timer.set_config(TimerConfig {
+            work_secs: 25 * 60,
+            ..TimerConfig::default()
+        });
+        assert_eq!(timer.total_secs(), 25 * 60);
+        timer.skip();
+        assert_eq!(timer.total_secs(), 60);
     }
 
     #[test]

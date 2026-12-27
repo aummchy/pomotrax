@@ -13,12 +13,16 @@ and uses little memory.
 - Start, pause, and skip.
 - The next period starts by itself. A setting can turn this off.
 - A settings screen to change the lengths, the long break count, and the
-  switches for auto-start and always on top.
-- One small window that stays on top by default.
+  switches for auto-start, always on top, and light or dark theme.
+- A progress ring around the time, phase colors, and dots for work periods.
+- One small window (380x440) that stays on top by default.
 - At the end of a period, a sound plays and a Windows notification shows.
 
-Planned: local `.md` data files, Markdown export, light and dark themes,
-tray icon.
+- System tray icon: close (`X`) hides to tray while the timer keeps running;
+  tray menu has Start/Pause, Skip, Show, and Exit.
+
+Planned: local `.md` data files, Markdown export, compact view, presets, and
+in-app shortcuts.
 
 ## How to run
 
@@ -51,8 +55,9 @@ cargo test
 
 ## Status
 
-Work in progress. The timer core, settings, and the end-of-period alert
-work. Storage, export, themes, and polish come next.
+Work in progress. The timer core, settings, themes, tray icon, and
+end-of-period alert work. Storage, export, compact view, and polish come
+next.
 
 ## License
 
