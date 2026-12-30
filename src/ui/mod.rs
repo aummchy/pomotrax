@@ -1,5 +1,6 @@
 //! UI views and reusable widgets for Pomotrax.
 
+mod config_view;
 mod history_view;
 mod settings_view;
 mod timer_view;

@@ -88,6 +88,8 @@ pub struct AppSettings {
     pub custom_sound_path: String,
     pub global_hotkey: bool,
     pub theme: ThemeMode,
+    pub show_presets: bool,
+    pub show_nudges: bool,
 }
 
 impl Default for AppSettings {
@@ -100,6 +102,8 @@ impl Default for AppSettings {
             custom_sound_path: String::new(),
             global_hotkey: false,
             theme: ThemeMode::Dark,
+            show_presets: false,
+            show_nudges: false,
         }
     }
 }
@@ -464,6 +468,16 @@ fn parse_settings(text: &str) -> AppSettings {
                 "dark" => out.theme = ThemeMode::Dark,
                 _ => {}
             },
+            "show_presets" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    out.show_presets = b;
+                }
+            }
+            "show_nudges" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    out.show_nudges = b;
+                }
+            }
             _ => {}
         }
     }
@@ -500,6 +514,8 @@ fn format_settings(s: &AppSettings) -> String {
          sound_kind: {}\n\
          custom_sound_path: {}\n\
          global_hotkey: {}\n\
+         show_presets: {}\n\
+         show_nudges: {}\n\
          theme: {theme}\n",
         s.config.work_secs / 60,
         s.config.short_break_secs / 60,
@@ -511,6 +527,8 @@ fn format_settings(s: &AppSettings) -> String {
         s.sound_kind.as_str(),
         s.custom_sound_path,
         s.global_hotkey,
+        s.show_presets,
+        s.show_nudges,
     )
 }
 
@@ -570,6 +588,8 @@ mod tests {
             custom_sound_path: r"C:\Sounds\bell.wav".into(),
             global_hotkey: true,
             theme: ThemeMode::Light,
+            show_presets: true,
+            show_nudges: true,
         };
         let md = format_settings(&settings);
         assert_eq!(parse_settings(&md), settings);

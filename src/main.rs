@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, QuitMode, Render, Styled, TaskExt, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    KeyDownEvent, MouseButton, ParentElement, QuitMode, Render, Styled, TaskExt, Window,
+    WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
 use storage::{AppSettings, DailyEntry, HistoryEntry, SoundKind, TodoItem};
@@ -30,6 +30,7 @@ const COMPACT_HEIGHT: f32 = 76.0;
 enum Screen {
     Timer,
     Todo,
+    Config,
     Settings,
     History,
 }
@@ -43,8 +44,8 @@ enum EditTarget {
     Field(Field),
 }
 
-/// A number field on the settings screen.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A number field on the config screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Work,
     ShortBreak,
@@ -53,19 +54,13 @@ enum Field {
 }
 
 impl Field {
-    fn adjust(self, config: &mut TimerConfig, delta: i64) {
+    /// Min/max for each config slider (minutes, or cycles for LongBreakAfter).
+    fn slider_range(self) -> (u64, u64) {
         match self {
-            Field::Work => config.work_secs = step_secs(config.work_secs, delta, 1, 180),
-            Field::ShortBreak => {
-                config.short_break_secs = step_secs(config.short_break_secs, delta, 1, 60)
-            }
-            Field::LongBreak => {
-                config.long_break_secs = step_secs(config.long_break_secs, delta, 1, 90)
-            }
-            Field::LongBreakAfter => {
-                config.long_break_after =
-                    (config.long_break_after as i64 + delta).clamp(1, 12) as u32
-            }
+            Field::Work => (1, 180),
+            Field::ShortBreak => (1, 60),
+            Field::LongBreak => (1, 90),
+            Field::LongBreakAfter => (1, 12),
         }
     }
 
@@ -77,11 +72,6 @@ impl Field {
             Field::LongBreakAfter => config.long_break_after = (val as u32).clamp(1, 12),
         }
     }
-}
-
-fn step_secs(secs: u64, delta: i64, min_mins: i64, max_mins: i64) -> u64 {
-    let mins = (secs / 60) as i64;
-    (mins + delta).clamp(min_mins, max_mins) as u64 * 60
 }
 
 fn push_capped(buf: &mut String, text: &str, max_chars: usize) {
@@ -116,6 +106,8 @@ struct Pomotrax {
     custom_sound_path: String,
     global_hotkey: bool,
     theme_mode: ThemeMode,
+    show_presets: bool,
+    show_nudges: bool,
     history: Vec<HistoryEntry>,
     todos: Vec<TodoItem>,
     daily_date: String,
@@ -123,6 +115,7 @@ struct Pomotrax {
     focus_label: String,
     editing: Option<EditTarget>,
     edit_buffer: String,
+    dragging_slider: Option<Field>,
     export_note: Option<String>,
     focus_handle: FocusHandle,
     tray: Receiver<TrayEvent>,
@@ -252,6 +245,9 @@ impl Pomotrax {
             focus_label: String::new(),
             editing: None,
             edit_buffer: String::new(),
+            dragging_slider: None,
+            show_presets: settings.show_presets,
+            show_nudges: settings.show_nudges,
             export_note: None,
             focus_handle: cx.focus_handle(),
             tray,
@@ -268,13 +264,30 @@ impl Pomotrax {
             custom_sound_path: self.custom_sound_path.clone(),
             global_hotkey: self.global_hotkey,
             theme: self.theme_mode,
+            show_presets: self.show_presets,
+            show_nudges: self.show_nudges,
         });
     }
 
-    fn change_field(&mut self, field: Field, delta: i64) {
+    fn set_field_minutes(&mut self, field: Field, val: u64) {
         let mut config = self.timer.config();
-        field.adjust(&mut config, delta);
+        field.set_value(&mut config, val);
         self.timer.set_config(config);
+    }
+
+    fn finish_slider_drag(&mut self) {
+        if self.dragging_slider.take().is_some() {
+            self.save_settings();
+        }
+    }
+
+    fn toggle_show_presets(&mut self) {
+        self.show_presets = !self.show_presets;
+        self.save_settings();
+    }
+
+    fn toggle_show_nudges(&mut self) {
+        self.show_nudges = !self.show_nudges;
         self.save_settings();
     }
 
@@ -344,6 +357,8 @@ impl Pomotrax {
         self.custom_sound_path = defaults.custom_sound_path;
         self.global_hotkey = defaults.global_hotkey;
         self.theme_mode = defaults.theme;
+        self.show_presets = defaults.show_presets;
+        self.show_nudges = defaults.show_nudges;
         topmost::set_always_on_top(window, self.always_on_top);
         tray::set_global_hotkey(self.global_hotkey);
         self.editing = None;
@@ -744,6 +759,7 @@ impl Render for Pomotrax {
             match self.screen {
                 Screen::Timer => self.timer_view(cx, theme).into_any_element(),
                 Screen::Todo => self.todo_view(cx, theme).into_any_element(),
+                Screen::Config => self.config_view(cx, theme).into_any_element(),
                 Screen::Settings => self.settings_view(cx, theme).into_any_element(),
                 Screen::History => self.history_view(cx, theme).into_any_element(),
             }
@@ -751,6 +767,9 @@ impl Render for Pomotrax {
         div()
             .size_full()
             .bg(theme.background)
+            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, _| {
+                view.finish_slider_drag();
+            }))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(content)

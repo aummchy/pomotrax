@@ -9,8 +9,8 @@ use crate::theme::{Palette, ThemeMode};
 use crate::{COMPACT_WIDTH, EditTarget, Pomotrax, Screen, storage, topmost};
 
 use super::widgets::{
-    card, choice_button, cycle_dots, ghost_button, icon_button, nudge_button, primary_button,
-    progress_ring, secondary_button,
+    card, cycle_dots, ghost_button, icon_button, nudge_button, primary_button, progress_ring,
+    secondary_button, segment_button,
 };
 
 impl Pomotrax {
@@ -241,6 +241,16 @@ impl Pomotrax {
                                 }),
                             ))
                             .child(ghost_button(
+                                "open-config",
+                                "Config",
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.editing = None;
+                                    view.screen = Screen::Config;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(ghost_button(
                                 "open-settings",
                                 "Settings",
                                 theme,
@@ -267,50 +277,6 @@ impl Pomotrax {
                     .flex_row()
                     .items_center()
                     .gap_4()
-                    .child(
-                        div()
-                            .w(px(96.0))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.muted)
-                                    .child("Presets"),
-                            )
-                            .child(choice_button(
-                                "preset-25-5",
-                                "25 / 5",
-                                work_mins == 25 && short_mins == 5,
-                                theme,
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_preset(25, 5);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(choice_button(
-                                "preset-30-1",
-                                "30 / 1",
-                                work_mins == 30 && short_mins == 1,
-                                theme,
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_preset(30, 1);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(choice_button(
-                                "preset-50-10",
-                                "50 / 10",
-                                work_mins == 50 && short_mins == 10,
-                                theme,
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_preset(50, 10);
-                                    cx.notify();
-                                }),
-                            )),
-                    )
                     .child(
                         div()
                             .flex_1()
@@ -370,48 +336,50 @@ impl Pomotrax {
                                     ),
                             )
                             .child(div().text_xs().text_color(theme.muted).child(forecast))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(nudge_button(
-                                        "nudge-m5",
-                                        "−5m",
-                                        theme,
-                                        cx.listener(|view, _, _, cx| {
-                                            view.timer.adjust_remaining_mins(-5);
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(nudge_button(
-                                        "nudge-m1",
-                                        "−1m",
-                                        theme,
-                                        cx.listener(|view, _, _, cx| {
-                                            view.timer.adjust_remaining_mins(-1);
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(nudge_button(
-                                        "nudge-p1",
-                                        "+1m",
-                                        theme,
-                                        cx.listener(|view, _, _, cx| {
-                                            view.timer.adjust_remaining_mins(1);
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(nudge_button(
-                                        "nudge-p5",
-                                        "+5m",
-                                        theme,
-                                        cx.listener(|view, _, _, cx| {
-                                            view.timer.adjust_remaining_mins(5);
-                                            cx.notify();
-                                        }),
-                                    )),
-                            )
+                            .when(self.show_nudges, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(nudge_button(
+                                            "nudge-m5",
+                                            "−5m",
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.timer.adjust_remaining_mins(-5);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(nudge_button(
+                                            "nudge-m1",
+                                            "−1m",
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.timer.adjust_remaining_mins(-1);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(nudge_button(
+                                            "nudge-p1",
+                                            "+1m",
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.timer.adjust_remaining_mins(1);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(nudge_button(
+                                            "nudge-p5",
+                                            "+5m",
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.timer.adjust_remaining_mins(5);
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                            })
                             .child(cycle_dots(
                                 self.timer.work_periods_done(),
                                 config.long_break_after,
@@ -557,6 +525,49 @@ impl Pomotrax {
                     )
                     .child(list)
             })
+            .when(self.show_presets, |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap_1()
+                        .p_1()
+                        .rounded(px(12.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(segment_button(
+                            "preset-25-5",
+                            "25 / 5",
+                            work_mins == 25 && short_mins == 5,
+                            theme,
+                            cx.listener(|view, _, _, cx| {
+                                view.apply_preset(25, 5);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(segment_button(
+                            "preset-30-1",
+                            "30 / 1",
+                            work_mins == 30 && short_mins == 1,
+                            theme,
+                            cx.listener(|view, _, _, cx| {
+                                view.apply_preset(30, 1);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(segment_button(
+                            "preset-50-10",
+                            "50 / 10",
+                            work_mins == 50 && short_mins == 10,
+                            theme,
+                            cx.listener(|view, _, _, cx| {
+                                view.apply_preset(50, 10);
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -574,7 +585,7 @@ impl Pomotrax {
                         )),
                     )
                     .child(
-                        div().w(px(88.0)).child(secondary_button(
+                        div().flex_1().child(secondary_button(
                             "reset",
                             "Reset",
                             theme,
@@ -585,7 +596,7 @@ impl Pomotrax {
                         )),
                     )
                     .child(
-                        div().w(px(88.0)).child(secondary_button(
+                        div().flex_1().child(secondary_button(
                             "skip",
                             "Skip",
                             theme,

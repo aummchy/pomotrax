@@ -196,60 +196,6 @@ pub(crate) fn nudge_button(
         .child(label)
 }
 
-pub(crate) fn stepper_row(
-    minus_id: &'static str,
-    val_id: &'static str,
-    plus_id: &'static str,
-    label: &'static str,
-    value: String,
-    is_editing: bool,
-    theme: Palette,
-    on_minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_edit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .w_full()
-        .h(px(34.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(div().text_sm().text_color(theme.text).child(label))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon_button(minus_id, "−", theme, on_minus))
-                .child(
-                    div()
-                        .id(val_id)
-                        .min_w(px(92.0))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(8.0))
-                        .bg(if is_editing {
-                            theme.surface_hover
-                        } else {
-                            theme.surface
-                        })
-                        .border_1()
-                        .border_color(if is_editing {
-                            theme.accent
-                        } else {
-                            theme.border
-                        })
-                        .cursor_pointer()
-                        .text_center()
-                        .text_sm()
-                        .text_color(if is_editing { theme.accent } else { theme.text })
-                        .on_click(on_edit)
-                        .child(value),
-                )
-                .child(icon_button(plus_id, "+", theme, on_plus)),
-        )
-}
-
 pub(crate) fn toggle_row(
     id: &'static str,
     label: &'static str,
@@ -305,6 +251,40 @@ pub(crate) fn choice_button(
         .id(id)
         .px_3()
         .py_1()
+        .rounded(px(8.0))
+        .bg(if selected {
+            theme.accent
+        } else {
+            theme.surface_hover
+        })
+        .hover(move |style| style.opacity(0.9))
+        .cursor_pointer()
+        .text_color(if selected {
+            theme.on_accent
+        } else {
+            theme.text
+        })
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .on_click(on_click)
+        .child(label)
+}
+
+/// One equal-width segment of a horizontal preset control.
+pub(crate) fn segment_button(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    theme: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(30.0))
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded(px(8.0))
         .bg(if selected {
             theme.accent
