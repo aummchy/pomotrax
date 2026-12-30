@@ -61,6 +61,9 @@ The project starts with no code. Every decision must be made on purpose.
   comments that repeat the code.
 - Check each change with the smallest useful check: one build, one type check,
   or one focused test.
+- During edits and fast iteration, use `cargo test` and `cargo build` (dev);
+  run `cargo build --release` and check `target\release\pomotrax.exe` at
+  milestones, before commits, or when measuring RAM/startup.
 - If a check fails, fix the cause. Do not hide the error.
 
 ### 5. Report what you did.

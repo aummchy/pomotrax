@@ -26,6 +26,30 @@ unsafe extern "system" {
     fn GetLocalTime(system_time: *mut SystemTime);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodoItem {
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DailyEntry {
+    Todo {
+        text: String,
+        done: bool,
+        done_at: Option<String>,
+    },
+    Note(String),
+}
+
+impl DailyEntry {
+    pub fn text(&self) -> &str {
+        match self {
+            DailyEntry::Todo { text, .. } | DailyEntry::Note(text) => text,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoundKind {
     Chime,
@@ -99,6 +123,168 @@ pub fn settings_path() -> Option<PathBuf> {
 
 pub fn history_path() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("history.md"))
+}
+
+pub fn todos_path() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("todos.md"))
+}
+
+pub fn load_todos() -> Vec<TodoItem> {
+    let Some(path) = todos_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_todos(&text)
+}
+
+pub fn save_todos(items: &[TodoItem]) {
+    let Some(path) = todos_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, format_todos(items));
+}
+
+fn parse_todos(text: &str) -> Vec<TodoItem> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("- [ ] ") {
+                let text = rest.trim();
+                (!text.is_empty()).then(|| TodoItem {
+                    text: text.to_string(),
+                    done: false,
+                })
+            } else if let Some(rest) = line
+                .strip_prefix("- [x] ")
+                .or_else(|| line.strip_prefix("- [X] "))
+            {
+                let text = rest.trim();
+                (!text.is_empty()).then(|| TodoItem {
+                    text: text.to_string(),
+                    done: true,
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn format_todos(items: &[TodoItem]) -> String {
+    let mut out = String::from("# Pomotrax todos\n\n");
+    for item in items {
+        let mark = if item.done { "x" } else { " " };
+        out.push_str(&format!("- [{mark}] {}\n", item.text.trim()));
+    }
+    out
+}
+
+pub fn today_date() -> String {
+    local_date_time().0
+}
+
+pub fn current_hhmm() -> String {
+    local_date_time().1
+}
+
+pub fn daily_path(date: &str) -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("daily").join(format!("{date}.md")))
+}
+
+pub fn load_daily(date: &str) -> Vec<DailyEntry> {
+    let Some(path) = daily_path(date) else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_daily(&text)
+}
+
+pub fn save_daily(date: &str, items: &[DailyEntry]) {
+    let Some(path) = daily_path(date) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, format_daily(date, items));
+}
+
+fn parse_daily(text: &str) -> Vec<DailyEntry> {
+    text.lines()
+        .filter_map(|raw| {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            if let Some(rest) = line.strip_prefix("- [ ] ") {
+                let text = rest.trim();
+                return (!text.is_empty()).then(|| DailyEntry::Todo {
+                    text: text.to_string(),
+                    done: false,
+                    done_at: None,
+                });
+            }
+            if let Some(rest) = line
+                .strip_prefix("- [x] ")
+                .or_else(|| line.strip_prefix("- [X] "))
+            {
+                let (task_text, done_at) = split_done_timestamp(rest.trim());
+                return (!task_text.is_empty()).then(|| DailyEntry::Todo {
+                    text: task_text.to_string(),
+                    done: true,
+                    done_at,
+                });
+            }
+            let note = line.strip_prefix("> ").unwrap_or(line).trim();
+            (!note.is_empty()).then(|| DailyEntry::Note(note.to_string()))
+        })
+        .collect()
+}
+
+fn split_done_timestamp(s: &str) -> (&str, Option<String>) {
+    if let Some((left, time)) = s.rsplit_once(" @ ") {
+        let time = time.trim();
+        let valid_hhmm = time.len() == 5
+            && time.as_bytes()[2] == b':'
+            && time[..2].chars().all(|c| c.is_ascii_digit())
+            && time[3..].chars().all(|c| c.is_ascii_digit());
+        if valid_hhmm {
+            return (left.trim(), Some(time.to_string()));
+        }
+    }
+    (s, None)
+}
+
+fn format_daily(date: &str, items: &[DailyEntry]) -> String {
+    let mut out = format!("# {date}\n\n## Todo\n");
+    for item in items {
+        match item {
+            DailyEntry::Todo {
+                text,
+                done: false,
+                ..
+            } => out.push_str(&format!("- [ ] {}\n", text.trim())),
+            DailyEntry::Todo {
+                text,
+                done: true,
+                done_at: Some(t),
+            } => out.push_str(&format!("- [x] {} @ {t}\n", text.trim())),
+            DailyEntry::Todo {
+                text,
+                done: true,
+                done_at: None,
+            } => out.push_str(&format!("- [x] {}\n", text.trim())),
+            DailyEntry::Note(text) => out.push_str(&format!("{}\n", text.trim())),
+        }
+    }
+    out
 }
 
 pub fn load_settings() -> AppSettings {
@@ -443,5 +629,40 @@ mod tests {
         assert_eq!(list[1].phase, "Work");
         assert_eq!(list[1].minutes, 30);
         assert_eq!(list[1].label, None);
+    }
+
+    #[test]
+    fn todos_roundtrip() {
+        let items = vec![
+            TodoItem {
+                text: "Write docs".into(),
+                done: false,
+            },
+            TodoItem {
+                text: "Fix drag".into(),
+                done: true,
+            },
+        ];
+        let md = format_todos(&items);
+        assert_eq!(parse_todos(&md), items);
+    }
+
+    #[test]
+    fn daily_roundtrip_todos_timestamps_and_notes() {
+        let items = vec![
+            DailyEntry::Todo {
+                text: "Ship Todo card".into(),
+                done: true,
+                done_at: Some("21:48".into()),
+            },
+            DailyEntry::Todo {
+                text: "Test @ mention in task".into(),
+                done: false,
+                done_at: None,
+            },
+            DailyEntry::Note("Focus on RAM usage".into()),
+        ];
+        let md = format_daily("2026-12-29", &items);
+        assert_eq!(parse_daily(&md), items);
     }
 }

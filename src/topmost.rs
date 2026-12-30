@@ -165,6 +165,7 @@ pub fn is_visible(window: &Window) -> bool {
 
 const CLSCTX_INPROC_SERVER: u32 = 1;
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const TBPF_NOPROGRESS: i32 = 0;
 const TBPF_NORMAL: i32 = 2;
 const TBPF_PAUSED: i32 = 8;
 
@@ -247,7 +248,13 @@ pub fn set_taskbar_progress(window: &Window, progress: f32, running: bool) {
         return;
     };
     let completed = (progress.clamp(0.0, 1.0) * 1000.0) as u64;
-    let state = if running { TBPF_NORMAL } else { TBPF_PAUSED };
+    let state = if running {
+        TBPF_NORMAL
+    } else if progress > 0.0 {
+        TBPF_PAUSED
+    } else {
+        TBPF_NOPROGRESS
+    };
     // SAFETY: `tb` is an initialized ITaskbarList3 pointer on the UI thread;
     // slots 9 (SetProgressValue) and 10 (SetProgressState) match the Windows SDK vtable.
     unsafe {

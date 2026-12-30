@@ -1,0 +1,232 @@
+//! Daily todos and notes view (`daily/YYYY-MM-DD.md`).
+
+use gpui::{
+    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+};
+
+use crate::storage::DailyEntry;
+use crate::theme::Palette;
+use crate::{EditTarget, Pomotrax, Screen, topmost};
+
+use super::widgets::{choice_button, ghost_button};
+
+impl Pomotrax {
+    pub(crate) fn todo_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
+        let accent = theme.phase_accent(self.timer.phase());
+        let active_idx = match self.editing {
+            Some(EditTarget::DailyLine(idx)) => Some(idx),
+            _ => None,
+        };
+        let active_is_todo = active_idx
+            .and_then(|idx| self.daily_entries.get(idx))
+            .is_some_and(|e| matches!(e, DailyEntry::Todo { .. }));
+        let pending_daily = self
+            .daily_entries
+            .iter()
+            .filter(|e| matches!(e, DailyEntry::Todo { done: false, .. }))
+            .count();
+
+        let mut list = div()
+            .id("daily-scroll")
+            .flex_1()
+            .w_full()
+            .p_3()
+            .rounded(px(14.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .overflow_y_scroll();
+
+        for (idx, entry) in self.daily_entries.iter().enumerate() {
+            let is_editing_line = active_idx == Some(idx);
+            let mut row = div()
+                .id(("daily-row", idx))
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(px(8.0))
+                .when(is_editing_line, |el| el.bg(theme.surface_hover))
+                .flex()
+                .items_center()
+                .gap_2();
+
+            let display_text = if is_editing_line {
+                if self.edit_buffer.is_empty() {
+                    "|".to_string()
+                } else {
+                    format!("{}|", self.edit_buffer)
+                }
+            } else if entry.text().is_empty() {
+                "Type here…".to_string()
+            } else {
+                entry.text().to_string()
+            };
+            let is_placeholder = !is_editing_line && entry.text().is_empty();
+
+            match entry {
+                DailyEntry::Todo { done, done_at, .. } => {
+                    let done = *done;
+                    row = row
+                        .child(
+                            div()
+                                .id(("daily-toggle", idx))
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(px(5.0))
+                                .bg(if done { accent } else { theme.background })
+                                .border_1()
+                                .border_color(if done { accent } else { theme.border })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(if done {
+                                    theme.on_accent
+                                } else {
+                                    theme.muted
+                                })
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.toggle_daily_todo(idx);
+                                    cx.notify();
+                                }))
+                                .child(if done { "✓" } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .id(("daily-text", idx))
+                                .flex_1()
+                                .cursor_text()
+                                .text_sm()
+                                .text_color(if done || is_placeholder {
+                                    theme.muted
+                                } else {
+                                    theme.text
+                                })
+                                .when(done, |el| el.line_through())
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.focus_daily_line(idx);
+                                    cx.notify();
+                                }))
+                                .child(display_text),
+                        )
+                        .when_some(done_at.clone(), |el, t| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .child(format!("@ {t}")),
+                            )
+                        });
+                }
+                DailyEntry::Note(_) => {
+                    row = row.child(
+                        div()
+                            .id(("daily-text", idx))
+                            .flex_1()
+                            .cursor_text()
+                            .text_sm()
+                            .text_color(if is_placeholder {
+                                theme.muted
+                            } else {
+                                theme.text
+                            })
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.focus_daily_line(idx);
+                                cx.notify();
+                            }))
+                            .child(display_text),
+                    );
+                }
+            }
+
+            row = row.child(
+                div()
+                    .id(("daily-del", idx))
+                    .px_1()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .hover(move |style| style.bg(theme.background))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.remove_daily_entry(idx);
+                        cx.notify();
+                    }))
+                    .child("×"),
+            );
+            list = list.child(row);
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_5()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(ghost_button(
+                        "close-todo",
+                        "← Back",
+                        theme,
+                        cx.listener(|view, _, _, cx| {
+                            view.sync_active_daily_line();
+                            view.cancel_edit();
+                            view.screen = Screen::Timer;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .id("todo-drag")
+                            .flex_1()
+                            .text_center()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .cursor_grab()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                topmost::start_window_drag(window);
+                            })
+                            .child(format!("{} · {pending_daily} left", self.daily_date)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(choice_button(
+                                "daily-mode-toggle",
+                                if active_is_todo { "Task" } else { "Text" },
+                                active_is_todo,
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.toggle_active_daily_kind();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(choice_button(
+                                "daily-add-btn",
+                                "+ Todo",
+                                true,
+                                theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.insert_daily_todo();
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            )
+            .child(list)
+    }
+}
