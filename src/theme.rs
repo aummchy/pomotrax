@@ -1,6 +1,6 @@
-//! Color tokens for the light and dark themes.
+//! Color tokens for the light, dark, and frosted glass themes.
 
-use gpui::{Rgba, rgb};
+use gpui::{Rgba, WindowBackgroundAppearance, rgb, rgba};
 
 use crate::timer::Phase;
 
@@ -8,6 +8,20 @@ use crate::timer::Phase;
 pub enum ThemeMode {
     Dark,
     Light,
+    Frost,
+    FrostLight,
+    Slate,
+}
+
+impl ThemeMode {
+    /// Windows backdrop behind translucent Frost palettes; Mica samples the
+    /// wallpaper once, so it costs far less GPU work than live acrylic blur.
+    pub fn window_background(self) -> WindowBackgroundAppearance {
+        match self {
+            Self::Dark | Self::Light | Self::Slate => WindowBackgroundAppearance::Opaque,
+            Self::Frost | Self::FrostLight => WindowBackgroundAppearance::MicaBackdrop,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +73,55 @@ impl Palette {
                 work: rgb(0xe11d48),
                 short_break: rgb(0x059669),
                 long_break: rgb(0x2563eb),
+            },
+            ThemeMode::Frost => Self {
+                // Semi-transparent layers let the Windows Mica backdrop show
+                // through while keeping text readable when Mica goes neutral.
+                background: rgba(0x0d1526b3),
+                surface: rgba(0x1b2840d9),
+                surface_hover: rgba(0x263856e6),
+                surface_pressed: rgba(0x2f4563f2),
+                border: rgba(0x9dc6f066),
+                text: rgb(0xf4f9ff),
+                muted: rgb(0xa8c2dc),
+                on_accent: rgb(0x07111f),
+                accent: rgb(0x7dd3fc),
+                track: rgba(0x355075b3),
+                work: rgb(0xfda4af),
+                short_break: rgb(0x6ee7b7),
+                long_break: rgb(0x93c5fd),
+            },
+            ThemeMode::FrostLight => Self {
+                // Icy light glass: translucent layers over Mica with dark text.
+                background: rgba(0xeaf3ffb3),
+                surface: rgba(0xf7fbffe0),
+                surface_hover: rgba(0xe8f1fbeb),
+                surface_pressed: rgba(0xd9e8f7f2),
+                border: rgba(0x6f96c266),
+                text: rgb(0x102033),
+                muted: rgb(0x4b647d),
+                on_accent: rgb(0xffffff),
+                accent: rgb(0x0284c7),
+                track: rgba(0xb7d2ec99),
+                work: rgb(0xe11d48),
+                short_break: rgb(0x059669),
+                long_break: rgb(0x2563eb),
+            },
+            ThemeMode::Slate => Self {
+                // Opaque Nord-inspired slate: calm, low-glare dark theme.
+                background: rgb(0x2e3440),
+                surface: rgb(0x3b4252),
+                surface_hover: rgb(0x434c5e),
+                surface_pressed: rgb(0x4c566a),
+                border: rgb(0x4c566a),
+                text: rgb(0xeceff4),
+                muted: rgb(0xaeb7c7),
+                on_accent: rgb(0x2e3440),
+                accent: rgb(0x88c0d0),
+                track: rgb(0x4c566a),
+                work: rgb(0xd08770),
+                short_break: rgb(0xa3be8c),
+                long_break: rgb(0x81a1c1),
             },
         }
     }

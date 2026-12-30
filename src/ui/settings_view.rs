@@ -221,9 +221,8 @@ impl Pomotrax {
                                     "Dark",
                                     self.theme_mode == ThemeMode::Dark,
                                     theme,
-                                    cx.listener(|view, _, _, cx| {
-                                        view.theme_mode = ThemeMode::Dark;
-                                        view.save_settings();
+                                    cx.listener(|view, _, window, cx| {
+                                        view.set_theme_mode(ThemeMode::Dark, window);
                                         cx.notify();
                                     }),
                                 ))
@@ -232,9 +231,38 @@ impl Pomotrax {
                                     "Light",
                                     self.theme_mode == ThemeMode::Light,
                                     theme,
-                                    cx.listener(|view, _, _, cx| {
-                                        view.theme_mode = ThemeMode::Light;
-                                        view.save_settings();
+                                    cx.listener(|view, _, window, cx| {
+                                        view.set_theme_mode(ThemeMode::Light, window);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(choice_button(
+                                    "theme-frost",
+                                    "Frost",
+                                    self.theme_mode == ThemeMode::Frost,
+                                    theme,
+                                    cx.listener(|view, _, window, cx| {
+                                        view.set_theme_mode(ThemeMode::Frost, window);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(choice_button(
+                                    "theme-frost-light",
+                                    "Frost Light",
+                                    self.theme_mode == ThemeMode::FrostLight,
+                                    theme,
+                                    cx.listener(|view, _, window, cx| {
+                                        view.set_theme_mode(ThemeMode::FrostLight, window);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(choice_button(
+                                    "theme-slate",
+                                    "Slate",
+                                    self.theme_mode == ThemeMode::Slate,
+                                    theme,
+                                    cx.listener(|view, _, window, cx| {
+                                        view.set_theme_mode(ThemeMode::Slate, window);
                                         cx.notify();
                                     }),
                                 )),

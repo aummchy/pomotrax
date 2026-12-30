@@ -21,12 +21,12 @@ technique. Written in Rust with GPUI.
   the Windows Save dialog.
 - **Alerts:** Built-in Chime, synthesized Bell/Pulse, or custom `.wav` file,
   paired with a Windows toast notification.
-- **Themes & tray:** Light and Dark themes (`Ctrl+T`). Closing (`×`) hides to
-  the system tray and trims RAM while the timer keeps running; tray menu has
+- **Themes & tray:** Dark, Light, Frost, Frost Light (Mica frosted glass), and
+  Slate themes, selected in Settings → Appearance. Closing (`×`) hides to the
+  system tray and trims RAM while the timer keeps running; tray menu has
   Start/Pause, Skip, Show window, and Exit.
 - **Shortcuts:** `Space` (start/pause), `S` (skip), `R` (reset), `Ctrl+M`
-  (mini/full), `Ctrl+T` (theme), `Esc` (back), and an optional `Ctrl+Alt+Space`
-  global hotkey.
+  (mini/full), `Esc` (back), and an optional `Ctrl+Alt+Space` global hotkey.
 
 ## How to run
 

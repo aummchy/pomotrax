@@ -466,6 +466,9 @@ fn parse_settings(text: &str) -> AppSettings {
             "theme" => match val.to_ascii_lowercase().as_str() {
                 "light" => out.theme = ThemeMode::Light,
                 "dark" => out.theme = ThemeMode::Dark,
+                "frost" => out.theme = ThemeMode::Frost,
+                "frost-light" | "frost_light" => out.theme = ThemeMode::FrostLight,
+                "slate" => out.theme = ThemeMode::Slate,
                 _ => {}
             },
             "show_presets" => {
@@ -501,6 +504,9 @@ fn format_settings(s: &AppSettings) -> String {
     let theme = match s.theme {
         ThemeMode::Dark => "dark",
         ThemeMode::Light => "light",
+        ThemeMode::Frost => "frost",
+        ThemeMode::FrostLight => "frost-light",
+        ThemeMode::Slate => "slate",
     };
     format!(
         "# Pomotrax settings\n\n\
@@ -593,6 +599,22 @@ mod tests {
         };
         let md = format_settings(&settings);
         assert_eq!(parse_settings(&md), settings);
+    }
+
+    #[test]
+    fn round_trips_frost_theme() {
+        let mut settings = AppSettings::default();
+        settings.theme = ThemeMode::Frost;
+        assert_eq!(parse_settings(&format_settings(&settings)), settings);
+    }
+
+    #[test]
+    fn round_trips_new_themes() {
+        for theme in [ThemeMode::FrostLight, ThemeMode::Slate] {
+            let mut settings = AppSettings::default();
+            settings.theme = theme;
+            assert_eq!(parse_settings(&format_settings(&settings)), settings);
+        }
     }
 
     #[test]

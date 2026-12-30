@@ -329,11 +329,9 @@ impl Pomotrax {
         self.save_settings();
     }
 
-    fn toggle_theme(&mut self) {
-        self.theme_mode = match self.theme_mode {
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
-        };
+    fn set_theme_mode(&mut self, mode: ThemeMode, window: &Window) {
+        self.theme_mode = mode;
+        window.set_background_appearance(mode.window_background());
         self.save_settings();
     }
 
@@ -706,12 +704,6 @@ impl Pomotrax {
             cx.notify();
             return;
         }
-        if ctrl && key == "t" {
-            self.toggle_theme();
-            cx.notify();
-            return;
-        }
-
         match key {
             "space" if self.screen == Screen::Timer => {
                 self.timer.toggle();
@@ -786,10 +778,12 @@ fn main() {
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(FULL_WIDTH), px(FULL_HEIGHT)), cx);
             let initial_settings = settings.clone();
+            let window_background = initial_settings.theme.window_background();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: None,
+                    window_background,
                     ..Default::default()
                 },
                 move |window, cx| {

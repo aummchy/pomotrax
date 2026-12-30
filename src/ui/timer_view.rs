@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
-use crate::theme::{Palette, ThemeMode};
+use crate::theme::Palette;
 use crate::{COMPACT_WIDTH, EditTarget, Pomotrax, Screen, storage, topmost};
 
 use super::widgets::{
@@ -114,10 +114,6 @@ impl Pomotrax {
         let config = self.timer.config();
         let running = self.timer.is_running();
         let start_label = if running { "Pause" } else { "Start" };
-        let theme_label = match self.theme_mode {
-            ThemeMode::Dark => "Light",
-            ThemeMode::Light => "Dark",
-        };
         let forecast = if running {
             format!("Ends at {}", storage::finish_time_hhmm(self.timer.remaining_secs()))
         } else {
@@ -228,15 +224,6 @@ impl Pomotrax {
                                     view.history = storage::load_history();
                                     view.export_note = None;
                                     view.screen = Screen::History;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(ghost_button(
-                                "quick-theme",
-                                theme_label,
-                                theme,
-                                cx.listener(|view, _, _, cx| {
-                                    view.toggle_theme();
                                     cx.notify();
                                 }),
                             ))
