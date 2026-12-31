@@ -1,5 +1,7 @@
 //! Timer state logic, with no UI code, so it can be tested on its own.
 
+use std::time::{Duration, Instant};
+
 pub const DEFAULT_WORK_SECS: u64 = 30 * 60;
 pub const DEFAULT_SHORT_BREAK_SECS: u64 = 1 * 60;
 pub const DEFAULT_LONG_BREAK_SECS: u64 = 15 * 60;
@@ -50,6 +52,8 @@ pub struct Timer {
     remaining_secs: u64,
     phase_total_secs: u64,
     running: bool,
+    last_tick: Option<Instant>,
+    paused_elapsed: Duration,
     work_periods_done: u32,
 }
 
@@ -61,6 +65,8 @@ impl Timer {
             remaining_secs: config.work_secs,
             phase_total_secs: config.work_secs,
             running: false,
+            last_tick: None,
+            paused_elapsed: Duration::ZERO,
             work_periods_done: 0,
         }
     }
@@ -109,14 +115,28 @@ impl Timer {
     }
 
     pub fn start(&mut self) {
+        self.start_at(Instant::now());
+    }
+
+    fn start_at(&mut self, now: Instant) {
         // An empty period must finish first, so do not start it again.
-        if self.remaining_secs > 0 {
+        if self.remaining_secs > 0 && !self.running {
             self.running = true;
+            self.last_tick = Some(now.checked_sub(self.paused_elapsed).unwrap_or(now));
+            self.paused_elapsed = Duration::ZERO;
         }
     }
 
     pub fn pause(&mut self) {
+        self.pause_at(Instant::now());
+    }
+
+    fn pause_at(&mut self, now: Instant) {
+        if let Some(previous) = self.last_tick {
+            self.paused_elapsed = now.saturating_duration_since(previous);
+        }
         self.running = false;
+        self.last_tick = None;
     }
 
     pub fn toggle(&mut self) {
@@ -125,6 +145,37 @@ impl Timer {
         } else {
             self.start();
         }
+    }
+
+    /// Advance from the time Start was pressed, retaining fractional seconds
+    /// between polls. Return every completed phase after a delayed update.
+    pub fn poll_at(&mut self, now: Instant) -> Vec<(Phase, u64)> {
+        let mut finished = Vec::new();
+        let Some(previous) = self.last_tick.filter(|_| self.running) else {
+            return finished;
+        };
+        let mut elapsed = now.saturating_duration_since(previous).as_secs();
+        if elapsed == 0 {
+            return finished;
+        }
+        self.last_tick = Some(previous + Duration::from_secs(elapsed));
+        while self.running && self.remaining_secs > 0 && elapsed >= self.remaining_secs {
+            elapsed -= self.remaining_secs;
+            let total = self.total_secs();
+            if let Some(phase) = self.tick(self.remaining_secs) {
+                finished.push((phase, total));
+            }
+        }
+        if self.remaining_secs == 0 {
+            self.running = false;
+        }
+        if self.running && elapsed > 0 {
+            self.tick(elapsed);
+        }
+        if !self.running {
+            self.last_tick = None;
+        }
+        finished
     }
 
     /// Move the clock forward. Does nothing while paused.
@@ -149,39 +200,29 @@ impl Timer {
     /// Move to the next phase now. A skipped work period does not count as
     /// done. The running state stays the same.
     pub fn skip(&mut self) {
-        self.phase = self.next_phase();
+        self.skip_at(Instant::now());
+    }
+
+    fn skip_at(&mut self, now: Instant) {
+        self.phase = match self.phase {
+            Phase::Work => Phase::ShortBreak,
+            Phase::ShortBreak | Phase::LongBreak => Phase::Work,
+        };
         self.remaining_secs = self.phase_secs();
         self.phase_total_secs = self.remaining_secs;
+        self.paused_elapsed = Duration::ZERO;
+        if self.running {
+            self.last_tick = Some(now);
+        }
     }
 
     /// Pause and restore the current phase to its full length.
     pub fn reset(&mut self) {
         self.running = false;
+        self.last_tick = None;
+        self.paused_elapsed = Duration::ZERO;
         self.remaining_secs = self.phase_secs();
         self.phase_total_secs = self.remaining_secs;
-    }
-
-    /// Set the current phase length in minutes and apply it immediately.
-    pub fn set_current_minutes(&mut self, mins: u64) {
-        let secs = match self.phase {
-            Phase::Work => {
-                let s = mins.clamp(1, 180) * 60;
-                self.config.work_secs = s;
-                s
-            }
-            Phase::ShortBreak => {
-                let s = mins.clamp(1, 60) * 60;
-                self.config.short_break_secs = s;
-                s
-            }
-            Phase::LongBreak => {
-                let s = mins.clamp(1, 90) * 60;
-                self.config.long_break_secs = s;
-                s
-            }
-        };
-        self.remaining_secs = secs;
-        self.phase_total_secs = secs;
     }
 
     /// Nudge the remaining time by `delta_mins` (at least 1 minute remaining).
@@ -246,6 +287,110 @@ mod tests {
     fn finish_current_phase(timer: &mut Timer) {
         timer.start();
         let _ = timer.tick(timer.remaining_secs());
+    }
+
+    #[test]
+    fn clock_counts_from_start_without_waiting_for_first_poll() {
+        let mut timer = Timer::new(TimerConfig::default());
+        let start = Instant::now();
+        timer.start_at(start);
+        assert!(timer.poll_at(start + Duration::from_millis(900)).is_empty());
+        assert_eq!(timer.remaining_secs(), 1800);
+        assert!(timer.poll_at(start + Duration::from_secs(1)).is_empty());
+        assert_eq!(timer.remaining_secs(), 1799);
+        timer.poll_at(start + Duration::from_millis(2500));
+        timer.poll_at(start + Duration::from_secs(3));
+        assert_eq!(timer.remaining_secs(), 1797);
+    }
+
+    #[test]
+    fn paused_time_does_not_count_and_resume_restarts_clock() {
+        let mut timer = Timer::new(TimerConfig::default());
+        let start = Instant::now();
+        timer.start_at(start);
+        timer.poll_at(start + Duration::from_secs(2));
+        timer.pause_at(start + Duration::from_secs(2));
+        timer.poll_at(start + Duration::from_secs(30));
+        assert_eq!(timer.remaining_secs(), 1798);
+        timer.start_at(start + Duration::from_secs(30));
+        timer.poll_at(start + Duration::from_secs(31));
+        assert_eq!(timer.remaining_secs(), 1797);
+    }
+
+    #[test]
+    fn pause_preserves_fractional_seconds() {
+        let mut timer = Timer::new(TimerConfig::default());
+        let start = Instant::now();
+        timer.start_at(start);
+        timer.poll_at(start + Duration::from_millis(600));
+        timer.pause_at(start + Duration::from_millis(600));
+        timer.start_at(start + Duration::from_secs(10));
+        timer.poll_at(start + Duration::from_millis(10_400));
+        assert_eq!(timer.remaining_secs(), 1799);
+    }
+
+    #[test]
+    fn skip_and_reset_do_not_reuse_old_tick_time() {
+        let mut timer = Timer::new(TimerConfig::default());
+        let start = Instant::now();
+        timer.start_at(start);
+        timer.skip_at(start + Duration::from_secs(10));
+        timer.poll_at(start + Duration::from_secs(11));
+        assert_eq!(timer.phase(), Phase::ShortBreak);
+        assert_eq!(timer.remaining_secs(), 59);
+        timer.reset();
+        timer.poll_at(start + Duration::from_secs(30));
+        assert_eq!(timer.remaining_secs(), 60);
+        assert!(!timer.is_running());
+    }
+
+    #[test]
+    fn delayed_poll_carries_time_across_auto_started_phases() {
+        let config = TimerConfig {
+            work_secs: 3,
+            short_break_secs: 2,
+            ..TimerConfig::default()
+        };
+        let mut timer = Timer::new(config);
+        let start = Instant::now();
+        timer.start_at(start);
+        assert_eq!(
+            timer.poll_at(start + Duration::from_secs(6)),
+            vec![(Phase::Work, 3), (Phase::ShortBreak, 2)]
+        );
+        assert_eq!(timer.phase(), Phase::Work);
+        assert_eq!(timer.remaining_secs(), 2);
+        assert_eq!(timer.work_periods_done(), 1);
+    }
+
+    #[test]
+    fn delayed_poll_stops_at_boundary_when_auto_start_is_off() {
+        let config = TimerConfig {
+            work_secs: 3,
+            auto_start: false,
+            ..TimerConfig::default()
+        };
+        let mut timer = Timer::new(config);
+        let start = Instant::now();
+        timer.start_at(start);
+        assert_eq!(
+            timer.poll_at(start + Duration::from_secs(20)),
+            vec![(Phase::Work, 3)]
+        );
+        assert_eq!(timer.remaining_secs(), 60);
+        assert!(!timer.is_running());
+    }
+
+    #[test]
+    fn skipping_work_does_not_repeat_a_long_break() {
+        let mut timer = Timer::new(TimerConfig::default());
+        for _ in 0..4 {
+            finish_current_phase(&mut timer);
+            finish_current_phase(&mut timer);
+        }
+        timer.skip();
+        assert_eq!(timer.phase(), Phase::ShortBreak);
+        assert_eq!(timer.work_periods_done(), 4);
     }
 
     #[test]
@@ -426,15 +571,6 @@ mod tests {
         assert!(!timer.is_running());
         assert_eq!(timer.phase(), Phase::Work);
         assert_eq!(timer.remaining_secs(), 30 * 60);
-    }
-
-    #[test]
-    fn set_current_minutes_updates_phase_and_config() {
-        let mut timer = Timer::new(TimerConfig::default());
-        timer.set_current_minutes(45);
-        assert_eq!(timer.remaining_secs(), 45 * 60);
-        assert_eq!(timer.total_secs(), 45 * 60);
-        assert_eq!(timer.config().work_secs, 45 * 60);
     }
 
     #[test]

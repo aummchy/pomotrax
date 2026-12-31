@@ -3,13 +3,15 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui::{
-    App, ClickEvent, FontWeight, InteractiveElement, IntoElement, LineCap, ParentElement,
-    PathBuilder, PathStyle, Rgba, StatefulInteractiveElement, StrokeOptions, Styled, Window,
-    canvas, div, point, px,
+    App, ClickEvent, FontWeight, InteractiveElement, IntoElement, LineCap, MouseButton,
+    ParentElement, PathBuilder, PathStyle, Rgba, StatefulInteractiveElement, StrokeOptions, Styled,
+    Window, canvas, div, point, px,
 };
 
 use crate::theme::Palette;
+use crate::topmost;
 
+use super::style;
 /// Draw a full track and an accent arc from 12 o'clock, clockwise.
 pub(crate) fn progress_ring(progress: f32, accent: Rgba, track: Rgba) -> impl IntoElement {
     canvas(
@@ -17,7 +19,7 @@ pub(crate) fn progress_ring(progress: f32, accent: Rgba, track: Rgba) -> impl In
         move |bounds, _, window, _| {
             let center = bounds.center();
             let radius = (bounds.size.width.min(bounds.size.height) - px(14.0)) / 2.0;
-            let line_width = 11.0;
+            let line_width = 8.0;
 
             let mut draw_arc = |fraction: f32, color: Rgba| {
                 if fraction <= 0.0 {
@@ -55,6 +57,77 @@ pub(crate) fn progress_ring(progress: f32, accent: Rgba, track: Rgba) -> impl In
     .size_full()
 }
 
+/// Draw progress clockwise around a rounded rectangle.
+pub(crate) fn progress_outline(
+    width: f32,
+    height: f32,
+    radius: f32,
+    progress: f32,
+    accent: Rgba,
+    track: Rgba,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let inset = 1.0;
+            let r = radius.min((height - 2.0 * inset) / 2.0);
+            let corners = [
+                (width - inset - r, inset + r, -FRAC_PI_2),
+                (width - inset - r, height - inset - r, 0.0),
+                (inset + r, height - inset - r, FRAC_PI_2),
+                (inset + r, inset + r, 2.0 * FRAC_PI_2),
+            ];
+            let mut points = Vec::with_capacity(37);
+            for (x, y, start) in corners {
+                for step in 0..=8 {
+                    let angle = start + FRAC_PI_2 * step as f32 / 8.0;
+                    points.push((x + r * angle.cos(), y + r * angle.sin()));
+                }
+            }
+            points.push(points[0]);
+            let lengths: Vec<f32> = points
+                .windows(2)
+                .map(|pair| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1))
+                .collect();
+            let total: f32 = lengths.iter().sum();
+            let position = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let mut draw = |fraction: f32, color: Rgba| {
+                if fraction <= 0.0 {
+                    return;
+                }
+                let mut path =
+                    PathBuilder::stroke(px(2.0)).with_style(PathStyle::Stroke(StrokeOptions {
+                        line_width: 2.0,
+                        line_cap: LineCap::Round,
+                        ..Default::default()
+                    }));
+                path.move_to(position(points[0].0, points[0].1));
+                let mut remaining = total * fraction.clamp(0.0, 1.0);
+                for (pair, length) in points.windows(2).zip(&lengths) {
+                    if *length <= f32::EPSILON {
+                        continue;
+                    }
+                    let part = (remaining / length).min(1.0);
+                    path.line_to(position(
+                        pair[0].0 + (pair[1].0 - pair[0].0) * part,
+                        pair[0].1 + (pair[1].1 - pair[0].1) * part,
+                    ));
+                    remaining -= length;
+                    if remaining <= 0.0 {
+                        break;
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            draw(1.0, track);
+            draw(progress, accent);
+        },
+    )
+    .size_full()
+}
+
 pub(crate) fn cycle_dots(done: u32, every: u32, accent: Rgba, theme: Palette) -> impl IntoElement {
     let every = every.max(1) as usize;
     let filled = if done == 0 {
@@ -64,12 +137,11 @@ pub(crate) fn cycle_dots(done: u32, every: u32, accent: Rgba, theme: Palette) ->
     };
     let mut row = div().flex().items_center().gap_2();
     for i in 0..every {
-        row = row.child(
-            div()
-                .size(px(8.0))
-                .rounded_full()
-                .bg(if i < filled { accent } else { theme.track }),
-        );
+        row = row.child(div().size(px(8.0)).rounded_full().bg(if i < filled {
+            accent
+        } else {
+            theme.track
+        }));
     }
     row.child(
         div()
@@ -86,8 +158,8 @@ pub(crate) fn card(theme: Palette) -> gpui::Div {
         .flex()
         .flex_col()
         .gap_2()
-        .p_3()
-        .rounded(px(14.0))
+        .p(px(style::CARD_PADDING))
+        .rounded(style::RADIUS_LG)
         .bg(theme.surface)
         .border_1()
         .border_color(theme.border)
@@ -110,11 +182,12 @@ pub(crate) fn primary_button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .flex_1()
         .h(px(46.0))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(12.0))
+        .rounded(style::RADIUS_MD)
         .bg(accent)
         .hover(|style| style.opacity(0.9))
         .active(|style| style.opacity(0.8))
@@ -126,7 +199,7 @@ pub(crate) fn primary_button(
         .child(label)
 }
 
-pub(crate) fn secondary_button(
+pub(crate) fn timer_secondary_button(
     id: &'static str,
     label: &'static str,
     theme: Palette,
@@ -134,20 +207,20 @@ pub(crate) fn secondary_button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .flex_1()
         .h(px(46.0))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(12.0))
+        .rounded(style::RADIUS_MD)
         .bg(theme.surface)
         .border_1()
         .border_color(theme.border)
         .hover(move |style| style.bg(theme.surface_hover))
         .active(move |style| style.bg(theme.surface_pressed))
         .cursor_pointer()
-        .text_color(theme.text)
-        .text_base()
-        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted)
+        .text_sm()
         .on_click(on_click)
         .child(label)
 }
@@ -162,7 +235,7 @@ pub(crate) fn ghost_button(
         .id(id)
         .px_2()
         .py_1()
-        .rounded(px(8.0))
+        .rounded(style::RADIUS_SM)
         .hover(move |style| style.bg(theme.surface))
         .active(move |style| style.bg(theme.surface_hover))
         .cursor_pointer()
@@ -182,7 +255,7 @@ pub(crate) fn nudge_button(
         .id(id)
         .px_2()
         .py_1()
-        .rounded(px(8.0))
+        .rounded(style::RADIUS_SM)
         .bg(theme.surface)
         .border_1()
         .border_color(theme.border)
@@ -219,7 +292,11 @@ pub(crate) fn toggle_switch(
     theme: Palette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let track = if on { theme.accent } else { theme.surface_hover };
+    let track = if on {
+        theme.accent
+    } else {
+        theme.surface_hover
+    };
     div()
         .id(id)
         .relative()
@@ -251,7 +328,7 @@ pub(crate) fn choice_button(
         .id(id)
         .px_3()
         .py_1()
-        .rounded(px(8.0))
+        .rounded(style::RADIUS_SM)
         .bg(if selected {
             theme.accent
         } else {
@@ -285,7 +362,7 @@ pub(crate) fn segment_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.0))
+        .rounded(style::RADIUS_SM)
         .bg(if selected {
             theme.accent
         } else {
@@ -304,9 +381,109 @@ pub(crate) fn segment_button(
         .child(label)
 }
 
+/// Header of a secondary screen: left action, draggable centered title, right action.
+pub(crate) fn screen_header(
+    drag_id: &'static str,
+    title: &'static str,
+    theme: Palette,
+    left: impl IntoElement,
+    right: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(left)
+        .child(
+            div()
+                .id(drag_id)
+                .flex_1()
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_grab()
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    topmost::start_window_drag(window);
+                })
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(title),
+                ),
+        )
+        .child(right)
+}
+
+/// One equal-width tab in the timer navigation bar.
+pub(crate) fn nav_tab(
+    id: &'static str,
+    label: &'static str,
+    theme: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(32.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::RADIUS_SM)
+        .hover(move |s| s.bg(theme.surface_hover))
+        .active(move |s| s.bg(theme.surface_pressed))
+        .cursor_pointer()
+        .text_color(theme.muted)
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .on_click(on_click)
+        .child(label)
+}
+
 pub(crate) fn icon_button(
     id: &'static str,
     label: &'static str,
+    theme: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    icon_button_content(id, label, theme, on_click)
+}
+
+pub(crate) fn expand_button(
+    id: &'static str,
+    theme: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let arrow = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let mut path =
+                PathBuilder::stroke(px(1.7)).with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 1.7,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                }));
+            path.move_to(point(center.x - px(5.0), center.y + px(5.0)));
+            path.line_to(point(center.x + px(5.0), center.y - px(5.0)));
+            path.move_to(point(center.x - px(2.0), center.y - px(5.0)));
+            path.line_to(point(center.x + px(5.0), center.y - px(5.0)));
+            path.line_to(point(center.x + px(5.0), center.y + px(2.0)));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, theme.text);
+            }
+        },
+    )
+    .size(px(16.0));
+    icon_button_content(id, arrow, theme, on_click)
+}
+
+fn icon_button_content(
+    id: &'static str,
+    content: impl IntoElement,
     theme: Palette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -317,14 +494,14 @@ pub(crate) fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.0))
+        .rounded(style::RADIUS_SM)
         .bg(theme.surface_hover)
-        .hover(move |style| style.opacity(0.85))
+        .hover(move |style| style.bg(theme.surface_pressed))
         .active(move |style| style.opacity(0.7))
         .cursor_pointer()
         .text_color(theme.text)
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .on_click(on_click)
-        .child(label)
+        .child(content)
 }

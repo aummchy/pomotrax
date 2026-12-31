@@ -16,8 +16,15 @@ const GWL_STYLE: i32 = -16;
 const WS_MAXIMIZEBOX: isize = 0x0001_0000;
 const WS_THICKFRAME: isize = 0x0004_0000;
 
-const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const WM_SYSCOMMAND: u32 = 0x0112;
+const SC_MOVE: usize = 0xF010;
 const HTCAPTION: usize = 2;
+
+#[repr(C)]
+struct ScreenPoint {
+    x: i32,
+    y: i32,
+}
 
 // Win32 places the window above (-1) or below (-2) all other topmost windows.
 const HWND_TOPMOST: *mut core::ffi::c_void = -1isize as *mut core::ffi::c_void;
@@ -26,6 +33,16 @@ const HWND_NOTOPMOST: *mut core::ffi::c_void = -2isize as *mut core::ffi::c_void
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut c_void,
+        attribute: u32,
+        value: *const c_void,
+        size: u32,
+    ) -> i32;
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -55,7 +72,8 @@ unsafe extern "system" {
     fn GetWindowLongPtrW(hwnd: *mut core::ffi::c_void, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut core::ffi::c_void, index: i32, new_long: isize) -> isize;
     fn ReleaseCapture() -> i32;
-    fn SendMessageW(hwnd: *mut core::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn GetCursorPos(point: *mut ScreenPoint) -> i32;
+    fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 
 pub fn hwnd(window: &Window) -> Option<*mut core::ffi::c_void> {
@@ -66,6 +84,25 @@ pub fn hwnd(window: &Window) -> Option<*mut core::ffi::c_void> {
         return None;
     };
     Some(win32.hwnd.get() as *mut core::ffi::c_void)
+}
+
+/// Request rounded compact windows on Windows versions that support it.
+pub fn set_rounded_corners(window: &Window, rounded: bool) {
+    let Some(hwnd) = hwnd(window) else {
+        return;
+    };
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    let preference: u32 = if rounded { 2 } else { 0 };
+    // SAFETY: the handle is live and the attribute points to a u32 for this call.
+    // Older Windows versions can reject the attribute.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const u32 as *const c_void,
+            size_of::<u32>() as u32,
+        );
+    }
 }
 
 pub fn set_always_on_top(window: &Window, on_top: bool) {
@@ -116,11 +153,16 @@ pub fn disable_snap_and_resize(window: &Window) {
 /// Begin dragging the borderless window from a mouse-down inside our custom header.
 pub fn start_window_drag(window: &Window) {
     if let Some(hwnd) = hwnd(window) {
-        // SAFETY: `hwnd` is a live window handle; releasing capture and forwarding
-        // HTCAPTION lets Windows handle smooth native dragging.
+        // Queue the move so Windows can enter its move loop after GPUI returns
+        // from the mouse callback and releases its app borrow.
         unsafe {
+            let mut cursor = ScreenPoint { x: 0, y: 0 };
+            if GetCursorPos(&mut cursor) == 0 {
+                return;
+            }
+            let position = ((cursor.y as u32 & 0xffff) << 16) | (cursor.x as u32 & 0xffff);
             ReleaseCapture();
-            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, position as isize);
         }
     }
 }
@@ -149,7 +191,11 @@ pub fn show(window: &Window) {
     if let Some(hwnd) = hwnd(window) {
         // SAFETY: hwnd is a live window handle.
         unsafe {
-            let command = if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW };
+            let command = if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
             ShowWindow(hwnd, command);
             SetForegroundWindow(hwnd);
         }
@@ -244,6 +290,11 @@ pub fn set_taskbar_progress(window: &Window, progress: f32, running: bool) {
     let Some(hwnd) = hwnd(window) else {
         return;
     };
+    set_taskbar_progress_for_handle(hwnd as usize, progress, running);
+}
+
+pub fn set_taskbar_progress_for_handle(handle: usize, progress: f32, running: bool) {
+    let hwnd = handle as *mut c_void;
     let Some(tb) = taskbar_list() else {
         return;
     };

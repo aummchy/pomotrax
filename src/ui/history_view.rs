@@ -1,28 +1,29 @@
 //! History list and Markdown export view.
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
 use crate::theme::Palette;
-use crate::{Pomotrax, Screen, dialog, storage, topmost};
+use crate::{Pomotrax, Screen, dialog, storage};
 
 use super::format_hours_mins;
-use super::widgets::{card, choice_button, ghost_button};
+use super::style;
+use super::widgets::{card, choice_button, ghost_button, screen_header};
 
 impl Pomotrax {
-    pub(crate) fn history_view(
-        &self,
-        cx: &mut Context<Self>,
-        theme: Palette,
-    ) -> impl IntoElement {
+    pub(crate) fn history_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
         let (today_mins, today_count) = storage::today_summary(&self.history);
         let summary_text = format!(
             "Today: {} · {} work {}",
             format_hours_mins(today_mins),
             today_count,
-            if today_count == 1 { "session" } else { "sessions" }
+            if today_count == 1 {
+                "session"
+            } else {
+                "sessions"
+            }
         );
 
         let mut list = div()
@@ -59,7 +60,7 @@ impl Pomotrax {
                         .w_full()
                         .px_3()
                         .py_2()
-                        .rounded(px(10.0))
+                        .rounded(style::RADIUS_MD)
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border)
@@ -110,54 +111,39 @@ impl Pomotrax {
             .size_full()
             .flex()
             .flex_col()
-            .p_5()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(ghost_button(
-                        "close-history",
-                        "← Back",
-                        theme,
-                        cx.listener(|view, _, _, cx| {
-                            view.screen = Screen::Timer;
+            .p(px(style::PAGE_PADDING))
+            .gap(px(style::GAP_MD))
+            .child(screen_header(
+                "history-drag",
+                "History",
+                theme,
+                ghost_button(
+                    "close-history",
+                    "← Back",
+                    theme,
+                    cx.listener(|view, _, _, cx| {
+                        view.screen = Screen::Timer;
+                        cx.notify();
+                    }),
+                ),
+                choice_button(
+                    "export-history",
+                    "Export .md",
+                    false,
+                    theme,
+                    cx.listener(|view, _, window, cx| {
+                        if let Some(dest) =
+                            dialog::save_markdown_dialog(window, "pomotrax-history.md")
+                        {
+                            view.export_note = match storage::export_history(&dest) {
+                                Ok(()) => Some(format!("Exported to {}", dest.display())),
+                                Err(err) => Some(format!("Export failed: {err}")),
+                            };
                             cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .id("history-drag")
-                            .flex_1()
-                            .text_center()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .cursor_grab()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                topmost::start_window_drag(window);
-                            })
-                            .child("History"),
-                    )
-                    .child(choice_button(
-                        "export-history",
-                        "Export .md",
-                        true,
-                        theme,
-                        cx.listener(|view, _, window, cx| {
-                            if let Some(dest) =
-                                dialog::save_markdown_dialog(window, "pomotrax-history.md")
-                            {
-                                view.export_note = match storage::export_history(&dest) {
-                                    Ok(()) => Some(format!("Exported to {}", dest.display())),
-                                    Err(err) => Some(format!("Export failed: {err}")),
-                                };
-                                cx.notify();
-                            }
-                        }),
-                    )),
-            )
+                        }
+                    }),
+                ),
+            ))
             .when_some(self.export_note.clone(), |el, note| {
                 el.child(div().text_xs().text_color(theme.accent).child(note))
             })
@@ -166,7 +152,7 @@ impl Pomotrax {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(10.0))
+                    .rounded(style::RADIUS_MD)
                     .bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)

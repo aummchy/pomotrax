@@ -1,20 +1,21 @@
 //! Config screen: timer durations via sliders and typed values.
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::theme::Palette;
 use crate::timer::TimerConfig;
-use crate::{EditTarget, Field, FULL_WIDTH, Pomotrax, Screen, topmost};
+use crate::{EditTarget, FULL_WIDTH, Field, Pomotrax, Screen};
 
-use super::widgets::{card, ghost_button, section_label};
+use super::style;
+use super::widgets::{card, ghost_button, screen_header, section_label};
 
 // Fixed geometry of the 560 px Full window: 20 px root padding, 1 px card
 // border, 12 px card padding. Mouse coordinates are window-local, so the slider
 // needs its x offset and width to map a drag to minutes.
-const ROW_LEFT: f32 = 20.0 + 1.0 + 12.0;
+const ROW_LEFT: f32 = style::PAGE_PADDING + 1.0 + style::CARD_PADDING;
 const LABEL_W: f32 = 88.0;
 const GAP: f32 = 8.0;
 const VALUE_W: f32 = 96.0;
@@ -104,14 +105,20 @@ impl Pomotrax {
                             }
                         }
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, cx| {
-                        view.finish_slider_drag();
-                        cx.notify();
-                    }))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _, _, cx| {
-                        view.finish_slider_drag();
-                        cx.notify();
-                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, cx| {
+                            view.finish_slider_drag();
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|view, _, _, cx| {
+                            view.finish_slider_drag();
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .relative()
@@ -165,7 +172,7 @@ impl Pomotrax {
             .w(px(VALUE_W))
             .px_2()
             .py_1()
-            .rounded(px(8.0))
+            .rounded(style::RADIUS_SM)
             .bg(if editing {
                 theme.surface_hover
             } else {
@@ -185,57 +192,41 @@ impl Pomotrax {
             .child(text)
     }
 
-    pub(crate) fn config_view(
-        &self,
-        cx: &mut Context<Self>,
-        theme: Palette,
-    ) -> impl IntoElement {
+    pub(crate) fn config_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
         div()
             .size_full()
             .flex()
             .flex_col()
-            .p_5()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(ghost_button(
-                        "close-config",
-                        "← Back",
-                        theme,
-                        cx.listener(|view, _, _, cx| {
-                            view.editing = None;
-                            view.screen = Screen::Timer;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .id("config-drag")
-                            .flex_1()
-                            .text_center()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .cursor_grab()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                topmost::start_window_drag(window);
-                            })
-                            .child("Config"),
-                    )
-                    .child(ghost_button(
-                        "reset-defaults",
-                        "Defaults",
-                        theme,
-                        cx.listener(|view, _, window, cx| {
-                            view.reset_defaults(window);
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(section_label("Durations — drag or click value to type", theme))
+            .p(px(style::PAGE_PADDING))
+            .gap(px(style::GAP_MD))
+            .child(screen_header(
+                "config-drag",
+                "Config",
+                theme,
+                ghost_button(
+                    "close-config",
+                    "← Back",
+                    theme,
+                    cx.listener(|view, _, _, cx| {
+                        view.editing = None;
+                        view.screen = Screen::Timer;
+                        cx.notify();
+                    }),
+                ),
+                ghost_button(
+                    "reset-defaults",
+                    "Defaults",
+                    theme,
+                    cx.listener(|view, _, window, cx| {
+                        view.reset_defaults(window);
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .child(section_label(
+                "Durations — drag or click value to type",
+                theme,
+            ))
             .child(
                 card(theme)
                     .child(self.slider_row(Field::Work, "Work", "min", cx, theme))

@@ -1,15 +1,16 @@
 //! Daily todos and notes view (`daily/YYYY-MM-DD.md`).
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
 use crate::storage::DailyEntry;
 use crate::theme::Palette;
-use crate::{EditTarget, Pomotrax, Screen, topmost};
+use crate::{EditTarget, Pomotrax, Screen};
 
-use super::widgets::{choice_button, ghost_button};
+use super::style;
+use super::widgets::{choice_button, ghost_button, screen_header};
 
 impl Pomotrax {
     pub(crate) fn todo_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
@@ -31,8 +32,8 @@ impl Pomotrax {
             .id("daily-scroll")
             .flex_1()
             .w_full()
-            .p_3()
-            .rounded(px(14.0))
+            .p(px(style::CARD_PADDING))
+            .rounded(style::RADIUS_LG)
             .bg(theme.surface)
             .border_1()
             .border_color(theme.border)
@@ -48,7 +49,7 @@ impl Pomotrax {
                 .w_full()
                 .px_2()
                 .py_1()
-                .rounded(px(8.0))
+                .rounded(style::RADIUS_SM)
                 .when(is_editing_line, |el| el.bg(theme.surface_hover))
                 .flex()
                 .items_center()
@@ -76,7 +77,7 @@ impl Pomotrax {
                                 .id(("daily-toggle", idx))
                                 .w(px(18.0))
                                 .h(px(18.0))
-                                .rounded(px(5.0))
+                                .rounded(style::RADIUS_SM)
                                 .bg(if done { accent } else { theme.background })
                                 .border_1()
                                 .border_color(if done { accent } else { theme.border })
@@ -86,11 +87,7 @@ impl Pomotrax {
                                 .cursor_pointer()
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(if done {
-                                    theme.on_accent
-                                } else {
-                                    theme.muted
-                                })
+                                .text_color(if done { theme.on_accent } else { theme.muted })
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.toggle_daily_todo(idx);
                                     cx.notify();
@@ -149,7 +146,7 @@ impl Pomotrax {
                 div()
                     .id(("daily-del", idx))
                     .px_1()
-                    .rounded(px(6.0))
+                    .rounded(style::RADIUS_SM)
                     .cursor_pointer()
                     .text_sm()
                     .text_color(theme.muted)
@@ -167,37 +164,37 @@ impl Pomotrax {
             .size_full()
             .flex()
             .flex_col()
-            .p_5()
-            .gap_3()
+            .p(px(style::PAGE_PADDING))
+            .gap(px(style::GAP_MD))
+            .child(screen_header(
+                "todo-drag",
+                "Todo",
+                theme,
+                ghost_button(
+                    "close-todo",
+                    "← Back",
+                    theme,
+                    cx.listener(|view, _, _, cx| {
+                        view.sync_active_daily_line();
+                        view.cancel_edit();
+                        view.screen = Screen::Timer;
+                        cx.notify();
+                    }),
+                ),
+                div(),
+            ))
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(ghost_button(
-                        "close-todo",
-                        "← Back",
-                        theme,
-                        cx.listener(|view, _, _, cx| {
-                            view.sync_active_daily_line();
-                            view.cancel_edit();
-                            view.screen = Screen::Timer;
-                            cx.notify();
-                        }),
-                    ))
                     .child(
                         div()
-                            .id("todo-drag")
-                            .flex_1()
-                            .text_center()
-                            .text_base()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .cursor_grab()
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                topmost::start_window_drag(window);
-                            })
                             .child(format!("{} · {pending_daily} left", self.daily_date)),
                     )
                     .child(
@@ -207,8 +204,12 @@ impl Pomotrax {
                             .gap_1()
                             .child(choice_button(
                                 "daily-mode-toggle",
-                                if active_is_todo { "Task" } else { "Text" },
-                                active_is_todo,
+                                if active_is_todo {
+                                    "Switch to Text"
+                                } else {
+                                    "Switch to Task"
+                                },
+                                false,
                                 theme,
                                 cx.listener(|view, _, _, cx| {
                                     view.toggle_active_daily_kind();

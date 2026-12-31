@@ -3,6 +3,7 @@
 mod config_view;
 mod history_view;
 mod settings_view;
+pub mod style;
 mod timer_view;
 mod todo_view;
 pub mod widgets;

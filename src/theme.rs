@@ -55,7 +55,7 @@ impl Palette {
                 on_accent: rgb(0x0b0e14),
                 accent: rgb(0x38bdf8),
                 track: rgb(0x252a3d),
-                work: rgb(0xfb7185),
+                work: rgb(0x2dd4bf),
                 short_break: rgb(0x34d399),
                 long_break: rgb(0x60a5fa),
             },
@@ -70,7 +70,7 @@ impl Palette {
                 on_accent: rgb(0xffffff),
                 accent: rgb(0x0284c7),
                 track: rgb(0xe2e8f0),
-                work: rgb(0xe11d48),
+                work: rgb(0x0f766e),
                 short_break: rgb(0x059669),
                 long_break: rgb(0x2563eb),
             },
@@ -87,7 +87,7 @@ impl Palette {
                 on_accent: rgb(0x07111f),
                 accent: rgb(0x7dd3fc),
                 track: rgba(0x355075b3),
-                work: rgb(0xfda4af),
+                work: rgb(0x5eead4),
                 short_break: rgb(0x6ee7b7),
                 long_break: rgb(0x93c5fd),
             },
@@ -103,7 +103,7 @@ impl Palette {
                 on_accent: rgb(0xffffff),
                 accent: rgb(0x0284c7),
                 track: rgba(0xb7d2ec99),
-                work: rgb(0xe11d48),
+                work: rgb(0x0f766e),
                 short_break: rgb(0x059669),
                 long_break: rgb(0x2563eb),
             },
@@ -133,4 +133,17 @@ impl Palette {
             Phase::LongBreak => self.long_break,
         }
     }
+}
+
+/// The dark theme uses a static, embedded texture shared across renders.
+pub fn midnight_background() -> std::sync::Arc<gpui::Image> {
+    static IMAGE: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            std::sync::Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                include_bytes!("../assets/midnight-teal.png").to_vec(),
+            ))
+        })
+        .clone()
 }

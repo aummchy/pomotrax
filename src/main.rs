@@ -21,10 +21,19 @@ use theme::{Palette, ThemeMode};
 use timer::{Phase, Timer, TimerConfig};
 use tray::TrayEvent;
 
-const FULL_WIDTH: f32 = 560.0;
-const FULL_HEIGHT: f32 = 700.0;
-const COMPACT_WIDTH: f32 = 286.0;
-const COMPACT_HEIGHT: f32 = 76.0;
+const FULL_WIDTH: f32 = 420.0;
+const FULL_HEIGHT: f32 = 580.0;
+const SMALL_WIDTH: f32 = 300.0;
+const SMALL_HEIGHT: f32 = 60.0;
+const TINY_WIDTH: f32 = 210.0;
+const TINY_HEIGHT: f32 = 40.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowMode {
+    Full,
+    Small,
+    Tiny,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -37,7 +46,6 @@ enum Screen {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditTarget {
-    Clock,
     FocusLabel,
     DailyLine(usize),
     NewTodo,
@@ -99,7 +107,7 @@ fn pop_word(buf: &mut String) {
 struct Pomotrax {
     timer: Timer,
     screen: Screen,
-    compact: bool,
+    window_mode: WindowMode,
     always_on_top: bool,
     sound_enabled: bool,
     sound_kind: SoundKind,
@@ -136,87 +144,93 @@ impl Pomotrax {
         settings: AppSettings,
     ) -> Self {
         // One 100 ms loop handles tray events promptly and ticks the timer via Instant.
+        let taskbar_handle = topmost::hwnd(window).map(|handle| handle as usize);
         cx.spawn_in(window, async move |this, cx| {
             let mut date_checks = 0u32;
-            let mut last_tick: Option<Instant> = None;
+            let mut last_update_warning: Option<Instant> = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                let updated = this.update_in(cx, |view, window, cx| {
-                    let mut dirty = false;
-                    while let Ok(event) = view.tray.try_recv() {
-                        match event {
-                            TrayEvent::ToggleWindow => {
-                                if topmost::is_visible(window) {
-                                    topmost::hide(window);
-                                } else {
-                                    topmost::show(window);
+                let updated = cx.update(|window, app| {
+                    this.update(app, |view, cx| {
+                        let mut dirty = view.advance_timer();
+                        while let Ok(event) = view.tray.try_recv() {
+                            match event {
+                                TrayEvent::ToggleWindow => {
+                                    if topmost::is_visible(window) {
+                                        topmost::hide(window);
+                                    } else {
+                                        topmost::show(window);
+                                    }
+                                }
+                                TrayEvent::StartPause => {
+                                    view.toggle_timer();
+                                    dirty = true;
+                                }
+                                TrayEvent::Skip => {
+                                    view.skip_timer();
+                                    dirty = true;
+                                }
+                                TrayEvent::Exit => {
+                                    view.quitting = true;
                                 }
                             }
-                            TrayEvent::StartPause => {
-                                view.timer.toggle();
+                        }
+                        if view.quitting {
+                            tray::stop();
+                            cx.quit();
+                            return (false, None);
+                        }
+                        date_checks += 1;
+                        if date_checks >= 10 {
+                            date_checks = 0;
+                            let today = storage::today_date();
+                            if today != view.daily_date {
+                                view.daily_date = today;
+                                view.daily_entries = storage::load_daily(&view.daily_date);
                                 dirty = true;
                             }
-                            TrayEvent::Skip => {
-                                view.timer.skip();
-                                dirty = true;
-                            }
-                            TrayEvent::Exit => {
-                                view.quitting = true;
-                            }
                         }
-                    }
-                    if view.quitting {
-                        tray::stop();
-                        cx.quit();
-                        return false;
-                    }
-                    date_checks += 1;
-                    if date_checks >= 10 {
-                        date_checks = 0;
-                        let today = storage::today_date();
-                        if today != view.daily_date {
-                            view.daily_date = today;
-                            view.daily_entries = storage::load_daily(&view.daily_date);
-                            dirty = true;
+                        tray::set_running(view.timer.is_running());
+                        tray::set_tooltip(&format!(
+                            "Pomotrax — {} · {}",
+                            view.timer.phase().label(),
+                            view.timer.formatted_remaining()
+                        ));
+                        if dirty {
+                            cx.notify();
                         }
-                    }
-                    if view.timer.is_running() {
-                        let now = Instant::now();
-                        let prev = *last_tick.get_or_insert(now);
-                        let elapsed_secs = now.duration_since(prev).as_secs();
-                        if elapsed_secs > 0 {
-                            last_tick = Some(prev + Duration::from_secs(elapsed_secs));
-                            let finished_secs = view.timer.total_secs();
-                            if let Some(finished) = view.timer.tick(elapsed_secs) {
-                                storage::append_history(finished, finished_secs, &view.focus_label);
-                                view.history = storage::load_history();
-                                view.alert(finished);
-                            }
-                            dirty = true;
-                        }
-                    } else {
-                        last_tick = None;
-                    }
-                    tray::set_running(view.timer.is_running());
-                    tray::set_tooltip(&format!(
-                        "Pomotrax — {} · {}",
-                        view.timer.phase().label(),
-                        view.timer.formatted_remaining()
-                    ));
-                    if dirty {
-                        topmost::set_taskbar_progress(
-                            window,
-                            view.timer.progress(),
-                            view.timer.is_running(),
-                        );
-                        cx.notify();
-                    }
-                    true
+                        (
+                            true,
+                            dirty.then(|| (view.timer.progress(), view.timer.is_running())),
+                        )
+                    })
                 });
-                if !matches!(updated, Ok(true)) {
-                    return;
+                match updated {
+                    Ok(Ok((true, progress))) => {
+                        if let (Some(handle), Some((progress, running))) =
+                            (taskbar_handle, progress)
+                        {
+                            topmost::set_taskbar_progress_for_handle(handle, progress, running);
+                        }
+                    }
+                    Ok(Ok((false, _))) => return,
+                    Ok(Err(error)) => {
+                        eprintln!("Countdown view was released: {error:#}");
+                        return;
+                    }
+                    Err(error) => {
+                        if this.upgrade().is_none() {
+                            return;
+                        }
+                        if last_update_warning
+                            .is_none_or(|last| last.elapsed() >= Duration::from_secs(10))
+                        {
+                            eprintln!("Countdown window update failed; retrying: {error:#}");
+                            last_update_warning = Some(Instant::now());
+                        }
+                    }
                 }
             }
         })
@@ -231,7 +245,7 @@ impl Pomotrax {
         Self {
             timer: Timer::new(settings.config),
             screen: Screen::Timer,
-            compact: false,
+            window_mode: WindowMode::Full,
             always_on_top: settings.always_on_top,
             sound_enabled: settings.sound_enabled,
             sound_kind: settings.sound_kind,
@@ -253,6 +267,41 @@ impl Pomotrax {
             tray,
             quitting: false,
         }
+    }
+
+    fn advance_timer(&mut self) -> bool {
+        let previous_remaining = self.timer.remaining_secs();
+        let previous_phase = self.timer.phase();
+        let previous_running = self.timer.is_running();
+        let finished = self.timer.poll_at(Instant::now());
+        let completed = !finished.is_empty();
+        let changed = previous_remaining != self.timer.remaining_secs()
+            || previous_phase != self.timer.phase()
+            || previous_running != self.timer.is_running()
+            || !finished.is_empty();
+        for (phase, seconds) in finished {
+            storage::append_history(phase, seconds, &self.focus_label);
+            self.alert(phase);
+        }
+        if completed {
+            self.history = storage::load_history();
+        }
+        changed
+    }
+
+    fn toggle_timer(&mut self) {
+        self.advance_timer();
+        self.timer.toggle();
+    }
+
+    fn skip_timer(&mut self) {
+        self.advance_timer();
+        self.timer.skip();
+    }
+
+    fn reset_timer(&mut self) {
+        self.advance_timer();
+        self.timer.reset();
     }
 
     fn save_settings(&self) {
@@ -335,15 +384,19 @@ impl Pomotrax {
         self.save_settings();
     }
 
-    fn toggle_compact(&mut self, window: &mut Window) {
-        self.compact = !self.compact;
+    fn set_window_mode(&mut self, mode: WindowMode, window: &mut Window) {
+        self.window_mode = mode;
+        topmost::set_rounded_corners(window, mode != WindowMode::Full);
         self.editing = None;
-        if self.compact {
+        if mode != WindowMode::Full {
             self.screen = Screen::Timer;
-            window.resize(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)));
-        } else {
-            window.resize(size(px(FULL_WIDTH), px(FULL_HEIGHT)));
         }
+        let (width, height) = match mode {
+            WindowMode::Full => (FULL_WIDTH, FULL_HEIGHT),
+            WindowMode::Small => (SMALL_WIDTH, SMALL_HEIGHT),
+            WindowMode::Tiny => (TINY_WIDTH, TINY_HEIGHT),
+        };
+        window.resize(size(px(width), px(height)));
     }
 
     fn reset_defaults(&mut self, window: &mut Window) {
@@ -395,10 +448,6 @@ impl Pomotrax {
         }
         if let Ok(val) = self.edit_buffer.parse::<u64>() {
             match target {
-                EditTarget::Clock => {
-                    self.timer.set_current_minutes(val);
-                    self.save_settings();
-                }
                 EditTarget::Field(field) => {
                     let mut config = self.timer.config();
                     field.set_value(&mut config, val);
@@ -566,10 +615,8 @@ impl Pomotrax {
                 match key {
                     "enter" => {
                         self.sync_active_daily_line();
-                        let next_is_todo = matches!(
-                            self.daily_entries.get(idx),
-                            Some(DailyEntry::Todo { .. })
-                        );
+                        let next_is_todo =
+                            matches!(self.daily_entries.get(idx), Some(DailyEntry::Todo { .. }));
                         let new_entry = if next_is_todo {
                             DailyEntry::Todo {
                                 text: String::new(),
@@ -601,7 +648,8 @@ impl Pomotrax {
                     }
                     "backspace" => {
                         if self.edit_buffer.is_empty() {
-                            if matches!(self.daily_entries.get(idx), Some(DailyEntry::Todo { .. })) {
+                            if matches!(self.daily_entries.get(idx), Some(DailyEntry::Todo { .. }))
+                            {
                                 self.daily_entries[idx] = DailyEntry::Note(String::new());
                                 storage::save_daily(&self.daily_date, &self.daily_entries);
                             } else if self.daily_entries.len() > 1 {
@@ -700,26 +748,31 @@ impl Pomotrax {
         }
 
         if ctrl && key == "m" {
-            self.toggle_compact(window);
+            let mode = if self.window_mode == WindowMode::Full {
+                WindowMode::Small
+            } else {
+                WindowMode::Full
+            };
+            self.set_window_mode(mode, window);
             cx.notify();
             return;
         }
         match key {
             "space" if self.screen == Screen::Timer => {
-                self.timer.toggle();
+                self.toggle_timer();
                 cx.notify();
             }
             "s" if self.screen == Screen::Timer => {
-                self.timer.skip();
+                self.skip_timer();
                 cx.notify();
             }
             "r" if self.screen == Screen::Timer => {
-                self.timer.reset();
+                self.reset_timer();
                 cx.notify();
             }
             "escape" => {
-                if self.compact {
-                    self.toggle_compact(window);
+                if self.window_mode != WindowMode::Full {
+                    self.set_window_mode(WindowMode::Full, window);
                 } else if self.screen != Screen::Timer {
                     self.screen = Screen::Timer;
                 }
@@ -730,8 +783,7 @@ impl Pomotrax {
     }
 
     fn alert(&self, finished: Phase) {
-        let (title, text) =
-            ui::alert_text(finished, self.timer.phase(), self.timer.is_running());
+        let (title, text) = ui::alert_text(finished, self.timer.phase(), self.timer.is_running());
         if self.sound_enabled {
             alert::play_sound(self.sound_kind, &self.custom_sound_path);
         }
@@ -744,27 +796,42 @@ impl Render for Pomotrax {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
-        let theme = Palette::for_mode(self.theme_mode);
-        let content = if self.compact {
-            self.compact_view(cx, theme).into_any_element()
+        let theme = Palette::for_mode(if self.window_mode == WindowMode::Full {
+            self.theme_mode
         } else {
-            match self.screen {
+            ThemeMode::Dark
+        });
+        let content = match self.window_mode {
+            WindowMode::Small => self.small_view(cx, theme).into_any_element(),
+            WindowMode::Tiny => self.tiny_view(cx, theme).into_any_element(),
+            WindowMode::Full => match self.screen {
                 Screen::Timer => self.timer_view(cx, theme).into_any_element(),
                 Screen::Todo => self.todo_view(cx, theme).into_any_element(),
                 Screen::Config => self.config_view(cx, theme).into_any_element(),
                 Screen::Settings => self.settings_view(cx, theme).into_any_element(),
                 Screen::History => self.history_view(cx, theme).into_any_element(),
-            }
+            },
         };
-        div()
-            .size_full()
-            .bg(theme.background)
-            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, _| {
+        let root = div().relative().size_full().bg(theme.background);
+        let root = if self.theme_mode == ThemeMode::Dark || self.window_mode != WindowMode::Full {
+            root.child(
+                gpui::img(theme::midnight_background())
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            )
+        } else {
+            root
+        };
+        root.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, _, _, _| {
                 view.finish_slider_drag();
-            }))
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
-            .child(content)
+            }),
+        )
+        .track_focus(&self.focus_handle)
+        .on_key_down(cx.listener(Self::handle_key_down))
+        .child(content)
     }
 }
 
