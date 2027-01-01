@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, QuitMode, Render, Styled, TaskExt, Window,
+    KeyDownEvent, MouseButton, ParentElement, QuitMode, Render, Styled, StyledImage, TaskExt, Window,
     WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
-use storage::{AppSettings, DailyEntry, HistoryEntry, SoundKind, TodoItem};
+use storage::{AppSettings, DailyEntry, HistoryEntry, OnTopMode, SoundKind, TodoItem};
 use theme::{Palette, ThemeMode};
 use timer::{Phase, Timer, TimerConfig};
 use tray::TrayEvent;
@@ -25,7 +25,7 @@ const FULL_WIDTH: f32 = 420.0;
 const FULL_HEIGHT: f32 = 580.0;
 const SMALL_WIDTH: f32 = 300.0;
 const SMALL_HEIGHT: f32 = 60.0;
-const TINY_WIDTH: f32 = 210.0;
+const TINY_WIDTH: f32 = 150.0;
 const TINY_HEIGHT: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,7 +108,7 @@ struct Pomotrax {
     timer: Timer,
     screen: Screen,
     window_mode: WindowMode,
-    always_on_top: bool,
+    on_top: OnTopMode,
     sound_enabled: bool,
     sound_kind: SoundKind,
     custom_sound_path: String,
@@ -246,7 +246,7 @@ impl Pomotrax {
             timer: Timer::new(settings.config),
             screen: Screen::Timer,
             window_mode: WindowMode::Full,
-            always_on_top: settings.always_on_top,
+            on_top: settings.on_top,
             sound_enabled: settings.sound_enabled,
             sound_kind: settings.sound_kind,
             custom_sound_path: settings.custom_sound_path,
@@ -307,7 +307,7 @@ impl Pomotrax {
     fn save_settings(&self) {
         storage::save_settings(&AppSettings {
             config: self.timer.config(),
-            always_on_top: self.always_on_top,
+            on_top: self.on_top,
             sound_enabled: self.sound_enabled,
             sound_kind: self.sound_kind,
             custom_sound_path: self.custom_sound_path.clone(),
@@ -356,10 +356,16 @@ impl Pomotrax {
         self.save_settings();
     }
 
-    fn toggle_always_on_top(&mut self, window: &mut Window) {
-        self.always_on_top = !self.always_on_top;
-        topmost::set_always_on_top(window, self.always_on_top);
+    fn set_on_top(&mut self, mode: OnTopMode, window: &Window) {
+        self.on_top = mode;
+        self.apply_on_top(window);
         self.save_settings();
+    }
+
+    /// Apply the on-top setting for the current window mode.
+    fn apply_on_top(&self, window: &Window) {
+        let on_top = self.on_top == OnTopMode::All || self.window_mode != WindowMode::Full;
+        topmost::set_always_on_top(window, on_top);
     }
 
     fn toggle_sound(&mut self) {
@@ -386,6 +392,7 @@ impl Pomotrax {
 
     fn set_window_mode(&mut self, mode: WindowMode, window: &mut Window) {
         self.window_mode = mode;
+        self.apply_on_top(window);
         topmost::set_rounded_corners(window, mode != WindowMode::Full);
         self.editing = None;
         if mode != WindowMode::Full {
@@ -402,7 +409,7 @@ impl Pomotrax {
     fn reset_defaults(&mut self, window: &mut Window) {
         let defaults = AppSettings::default();
         self.timer.set_config(defaults.config);
-        self.always_on_top = defaults.always_on_top;
+        self.on_top = defaults.on_top;
         self.sound_enabled = defaults.sound_enabled;
         self.sound_kind = defaults.sound_kind;
         self.custom_sound_path = defaults.custom_sound_path;
@@ -410,7 +417,7 @@ impl Pomotrax {
         self.theme_mode = defaults.theme;
         self.show_presets = defaults.show_presets;
         self.show_nudges = defaults.show_nudges;
-        topmost::set_always_on_top(window, self.always_on_top);
+        self.apply_on_top(window);
         tray::set_global_hotkey(self.global_hotkey);
         self.editing = None;
         self.save_settings();
@@ -796,11 +803,7 @@ impl Render for Pomotrax {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
-        let theme = Palette::for_mode(if self.window_mode == WindowMode::Full {
-            self.theme_mode
-        } else {
-            ThemeMode::Dark
-        });
+        let theme = Palette::for_mode(self.theme_mode);
         let content = match self.window_mode {
             WindowMode::Small => self.small_view(cx, theme).into_any_element(),
             WindowMode::Tiny => self.tiny_view(cx, theme).into_any_element(),
@@ -813,12 +816,19 @@ impl Render for Pomotrax {
             },
         };
         let root = div().relative().size_full().bg(theme.background);
-        let root = if self.theme_mode == ThemeMode::Dark || self.window_mode != WindowMode::Full {
+        // Compact windows have rounded corners from Windows; clip the picture to them.
+        let root = if self.window_mode != WindowMode::Full {
+            root.rounded(ui::style::RADIUS_LG).overflow_hidden()
+        } else {
+            root
+        };
+        let root = if self.theme_mode == ThemeMode::Dark {
             root.child(
                 gpui::img(theme::midnight_background())
                     .absolute()
                     .inset_0()
-                    .size_full(),
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
             )
         } else {
             root
@@ -855,7 +865,11 @@ fn main() {
                 },
                 move |window, cx| {
                     topmost::disable_snap_and_resize(window);
-                    topmost::set_always_on_top(window, initial_settings.always_on_top);
+                    // The window starts in Full mode.
+                    topmost::set_always_on_top(
+                        window,
+                        initial_settings.on_top == OnTopMode::All,
+                    );
                     window.on_window_should_close(cx, |window, _cx| {
                         topmost::hide(window);
                         false

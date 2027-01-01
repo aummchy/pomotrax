@@ -69,8 +69,11 @@ pub(crate) fn progress_outline(
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let inset = 1.0;
-            let r = radius.min((height - 2.0 * inset) / 2.0);
+            let line_width = 3.0;
+            // Keep the outer edge of the stroke on the window edge and match
+            // the window corner radius.
+            let inset = line_width / 2.0;
+            let r = (radius - inset).max(0.0).min((height - 2.0 * inset) / 2.0);
             let corners = [
                 (width - inset - r, inset + r, -FRAC_PI_2),
                 (width - inset - r, height - inset - r, 0.0),
@@ -96,8 +99,8 @@ pub(crate) fn progress_outline(
                     return;
                 }
                 let mut path =
-                    PathBuilder::stroke(px(2.0)).with_style(PathStyle::Stroke(StrokeOptions {
-                        line_width: 2.0,
+                    PathBuilder::stroke(px(line_width)).with_style(PathStyle::Stroke(StrokeOptions {
+                        line_width,
                         line_cap: LineCap::Round,
                         ..Default::default()
                     }));

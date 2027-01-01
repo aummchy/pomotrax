@@ -79,10 +79,35 @@ impl SoundKind {
     }
 }
 
+/// Which window modes stay on top of other windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnTopMode {
+    All,
+    /// Stay on top only in Small and Tiny, not in the main (Full) window.
+    CompactOnly,
+}
+
+impl OnTopMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OnTopMode::All => "all",
+            OnTopMode::CompactOnly => "compact",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(OnTopMode::All),
+            "compact" => Some(OnTopMode::CompactOnly),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSettings {
     pub config: TimerConfig,
-    pub always_on_top: bool,
+    pub on_top: OnTopMode,
     pub sound_enabled: bool,
     pub sound_kind: SoundKind,
     pub custom_sound_path: String,
@@ -96,7 +121,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             config: TimerConfig::default(),
-            always_on_top: true,
+            on_top: OnTopMode::All,
             sound_enabled: true,
             sound_kind: SoundKind::Chime,
             custom_sound_path: String::new(),
@@ -440,9 +465,19 @@ fn parse_settings(text: &str) -> AppSettings {
                     out.config.auto_start = b;
                 }
             }
+            "on_top" => {
+                if let Some(mode) = OnTopMode::from_str(val) {
+                    out.on_top = mode;
+                }
+            }
+            // Old settings file used a true/false switch.
             "always_on_top" => {
                 if let Ok(b) = val.parse::<bool>() {
-                    out.always_on_top = b;
+                    out.on_top = if b {
+                        OnTopMode::All
+                    } else {
+                        OnTopMode::CompactOnly
+                    };
                 }
             }
             "sound_enabled" => {
@@ -515,7 +550,7 @@ fn format_settings(s: &AppSettings) -> String {
          long_break_min: {}\n\
          long_break_after: {}\n\
          auto_start: {}\n\
-         always_on_top: {}\n\
+         on_top: {}\n\
          sound_enabled: {}\n\
          sound_kind: {}\n\
          custom_sound_path: {}\n\
@@ -528,7 +563,7 @@ fn format_settings(s: &AppSettings) -> String {
         s.config.long_break_secs / 60,
         s.config.long_break_after,
         s.config.auto_start,
-        s.always_on_top,
+        s.on_top.as_str(),
         s.sound_enabled,
         s.sound_kind.as_str(),
         s.custom_sound_path,
@@ -588,7 +623,7 @@ mod tests {
                 long_break_after: 3,
                 auto_start: false,
             },
-            always_on_top: false,
+            on_top: OnTopMode::CompactOnly,
             sound_enabled: false,
             sound_kind: SoundKind::Bell,
             custom_sound_path: r"C:\Sounds\bell.wav".into(),

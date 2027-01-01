@@ -32,6 +32,7 @@ const HWND_NOTOPMOST: *mut core::ffi::c_void = -2isize as *mut core::ffi::c_void
 
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
+const SW_MINIMIZE: i32 = 6;
 const SW_RESTORE: i32 = 9;
 
 #[link(name = "dwmapi")]
@@ -202,10 +203,21 @@ pub fn show(window: &Window) {
     }
 }
 
+/// Minimize the window to the taskbar. The timer keeps running.
+pub fn minimize(window: &Window) {
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: hwnd is a live window handle.
+        unsafe {
+            ShowWindow(hwnd, SW_MINIMIZE);
+        }
+    }
+}
+
 pub fn is_visible(window: &Window) -> bool {
     hwnd(window).is_some_and(|hwnd| {
+        // A minimized window counts as hidden, so a tray click restores it.
         // SAFETY: hwnd is a live window handle.
-        unsafe { IsWindowVisible(hwnd) != 0 }
+        unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
     })
 }
 

@@ -5,7 +5,7 @@ use gpui::{
     div, px,
 };
 
-use crate::storage::SoundKind;
+use crate::storage::{OnTopMode, SoundKind};
 use crate::theme::{Palette, ThemeMode};
 use crate::timer::Phase;
 use crate::{Pomotrax, Screen, dialog};
@@ -60,16 +60,44 @@ impl Pomotrax {
                                     cx.notify();
                                 }),
                             ))
-                            .child(toggle_row(
-                                "on-top-toggle",
-                                "Always on top",
-                                self.always_on_top,
-                                theme,
-                                cx.listener(|view, _, window, cx| {
-                                    view.toggle_always_on_top(window);
-                                    cx.notify();
-                                }),
-                            ))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.text)
+                                            .child("Stay on top"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_1()
+                                            .child(choice_button(
+                                                "on-top-all",
+                                                "All",
+                                                self.on_top == OnTopMode::All,
+                                                theme,
+                                                cx.listener(|view, _, window, cx| {
+                                                    view.set_on_top(OnTopMode::All, window);
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .child(choice_button(
+                                                "on-top-compact",
+                                                "Not main",
+                                                self.on_top == OnTopMode::CompactOnly,
+                                                theme,
+                                                cx.listener(|view, _, window, cx| {
+                                                    view.set_on_top(OnTopMode::CompactOnly, window);
+                                                    cx.notify();
+                                                }),
+                                            )),
+                                    ),
+                            )
                             .child(toggle_row(
                                 "hotkey-toggle",
                                 "Global hotkey (Ctrl+Alt+Space)",

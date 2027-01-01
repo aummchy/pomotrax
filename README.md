@@ -51,6 +51,18 @@ cargo build --release
 
 The `.exe` is in `target\release\pomotrax.exe`.
 
+## RAM test
+
+Measured on this PC on 2027-01-01. Each app: 3 clean launches, 5 s after
+launch, all processes added up.
+
+| App | Processes | Working Set | Private memory |
+|---|---|---|---|
+| Pomatez (Electron) | 5 | 472.2 MB | 261.1 MB |
+| Pomotrax | 1 | 91.6 MB | 74.4 MB |
+
+Pomotrax uses about one fifth of the RAM that an Electron-based timer uses.
+
 ## Tests
 
 ```

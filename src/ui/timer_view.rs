@@ -112,7 +112,7 @@ impl Pomotrax {
             .id("tiny-root")
             .relative()
             .size_full()
-            .rounded(style::RADIUS_MD)
+            .rounded(style::RADIUS_LG)
             .overflow_hidden()
             .flex()
             .items_center()
@@ -121,7 +121,7 @@ impl Pomotrax {
             .child(div().absolute().inset_0().child(progress_outline(
                 TINY_WIDTH,
                 TINY_HEIGHT,
-                12.0,
+                8.0,
                 self.timer.progress(),
                 theme.phase_accent(self.timer.phase()),
                 theme.border,
@@ -254,6 +254,9 @@ impl Pomotrax {
                                     cx.notify();
                                 }),
                             ))
+                            .child(icon_button("minimize-window", "–", theme, |_, window, _| {
+                                topmost::minimize(window);
+                            }))
                             .child(icon_button("hide-to-tray", "×", theme, |_, window, _| {
                                 topmost::hide(window);
                             })),
