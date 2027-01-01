@@ -10,14 +10,6 @@ pub mod widgets;
 
 use crate::timer::Phase;
 
-pub(crate) fn format_hours_mins(mins: u64) -> String {
-    if mins >= 60 {
-        format!("{}h {}m", mins / 60, mins % 60)
-    } else {
-        format!("{mins}m")
-    }
-}
-
 /// Title and text for the notification when `finished` ends and `next` begins.
 pub(crate) fn alert_text(
     finished: Phase,

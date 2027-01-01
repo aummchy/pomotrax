@@ -1,5 +1,6 @@
 mod alert;
 mod dialog;
+mod sessions;
 mod storage;
 mod theme;
 mod timer;
@@ -12,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, QuitMode, Render, Styled, StyledImage, TaskExt, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    KeyDownEvent, MouseButton, ParentElement, QuitMode, Render, Styled, StyledImage, TaskExt,
+    Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
-use storage::{AppSettings, DailyEntry, HistoryEntry, OnTopMode, SoundKind, TodoItem};
-use theme::{Palette, ThemeMode};
+use sessions::{Session, Sessions};
+use storage::{AppSettings, DailyEntry, OnTopMode, SoundKind};
+use theme::{Background, Palette, ThemeMode};
 use timer::{Phase, Timer, TimerConfig};
 use tray::TrayEvent;
 
@@ -47,8 +49,8 @@ enum Screen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditTarget {
     FocusLabel,
+    HistoryNote(i64),
     DailyLine(usize),
-    NewTodo,
     Field(Field),
 }
 
@@ -114,12 +116,23 @@ struct Pomotrax {
     custom_sound_path: String,
     global_hotkey: bool,
     theme_mode: ThemeMode,
+    background: Background,
     show_presets: bool,
     show_nudges: bool,
-    history: Vec<HistoryEntry>,
-    todos: Vec<TodoItem>,
+    history: Vec<Session>,
+    sessions: Option<Sessions>,
+    active_session: Option<i64>,
+    previous_note: String,
+    expanded_session: Option<i64>,
+    session_error: Option<String>,
+    last_checkpoint: Instant,
+    pending_finishes: Vec<(i64, u64, String, String)>,
     daily_date: String,
     daily_entries: Vec<DailyEntry>,
+    selected_task: Option<(String, String)>,
+    task_selector_open: bool,
+    history_days: Vec<(String, Vec<DailyEntry>)>,
+    expanded_task: Option<String>,
     focus_label: String,
     editing: Option<EditTarget>,
     edit_buffer: String,
@@ -148,21 +161,21 @@ impl Pomotrax {
         cx.spawn_in(window, async move |this, cx| {
             let mut date_checks = 0u32;
             let mut last_update_warning: Option<Instant> = None;
+            let mut last_unexpected_warning: Option<Instant> = None;
+            let mut update_failure_since: Option<Instant> = None;
+            let mut tick_delay = Duration::from_millis(100);
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(tick_delay)
                     .await;
-                let updated = cx.update(|window, app| {
+                let updated = cx.update(|_, app| {
                     this.update(app, |view, cx| {
                         let mut dirty = view.advance_timer();
+                        let mut toggle_window = false;
                         while let Ok(event) = view.tray.try_recv() {
                             match event {
                                 TrayEvent::ToggleWindow => {
-                                    if topmost::is_visible(window) {
-                                        topmost::hide(window);
-                                    } else {
-                                        topmost::show(window);
-                                    }
+                                    toggle_window = !toggle_window;
                                 }
                                 TrayEvent::StartPause => {
                                     view.toggle_timer();
@@ -180,7 +193,7 @@ impl Pomotrax {
                         if view.quitting {
                             tray::stop();
                             cx.quit();
-                            return (false, None);
+                            return (false, None, false);
                         }
                         date_checks += 1;
                         if date_checks >= 10 {
@@ -204,18 +217,28 @@ impl Pomotrax {
                         (
                             true,
                             dirty.then(|| (view.timer.progress(), view.timer.is_running())),
+                            toggle_window,
                         )
                     })
                 });
                 match updated {
-                    Ok(Ok((true, progress))) => {
+                    Ok(Ok((true, progress, toggle_window))) => {
+                        update_failure_since = None;
+                        last_update_warning = None;
+                        last_unexpected_warning = None;
+                        tick_delay = Duration::from_millis(100);
+                        if toggle_window {
+                            if let Some(handle) = taskbar_handle {
+                                topmost::toggle_visibility_for_handle(handle);
+                            }
+                        }
                         if let (Some(handle), Some((progress, running))) =
                             (taskbar_handle, progress)
                         {
                             topmost::set_taskbar_progress_for_handle(handle, progress, running);
                         }
                     }
-                    Ok(Ok((false, _))) => return,
+                    Ok(Ok((false, _, _))) => return,
                     Ok(Err(error)) => {
                         eprintln!("Countdown view was released: {error:#}");
                         return;
@@ -224,7 +247,23 @@ impl Pomotrax {
                         if this.upgrade().is_none() {
                             return;
                         }
-                        if last_update_warning
+                        let borrow_conflict = error.is::<std::cell::BorrowMutError>();
+                        if !borrow_conflict {
+                            update_failure_since = None;
+                            tick_delay = Duration::from_millis(100);
+                            if last_unexpected_warning
+                                .is_none_or(|last| last.elapsed() >= Duration::from_secs(10))
+                            {
+                                eprintln!("Unexpected countdown update failure: {error:#}");
+                                last_unexpected_warning = Some(Instant::now());
+                            }
+                            continue;
+                        }
+                        // GPUI can temporarily hold the app while dispatching input.
+                        let failure_since = update_failure_since.get_or_insert_with(Instant::now);
+                        tick_delay = Duration::from_millis(16);
+                        if failure_since.elapsed() >= Duration::from_secs(2)
+                            && last_update_warning
                             .is_none_or(|last| last.elapsed() >= Duration::from_secs(10))
                         {
                             eprintln!("Countdown window update failed; retrying: {error:#}");
@@ -241,9 +280,44 @@ impl Pomotrax {
 
         let daily_date = storage::today_date();
         let daily_entries = storage::load_daily(&daily_date);
+        let mut timer = Timer::new(settings.config);
+        let mut session_error = None;
+        let sessions = storage::data_dir()
+            .ok_or_else(|| "APPDATA is unavailable".into())
+            .and_then(|dir| Sessions::open(&dir.join("pomotrax.db")))
+            .map_err(|err| {
+                session_error = Some(format!("Session storage unavailable: {err}"));
+            })
+            .ok();
+        let history = sessions
+            .as_ref()
+            .and_then(|db| db.history().ok())
+            .unwrap_or_default();
+        let previous_note = history
+            .iter()
+            .find(|s| s.phase == "Work" && !s.note.is_empty())
+            .map(|s| s.note.clone())
+            .unwrap_or_default();
+        let mut selected_task = None;
+        let mut active_session = None;
+        let mut focus_label = String::new();
+        if let Some(db) = &sessions {
+            match db.recover() {
+                Ok(Some(draft)) => {
+                    if let Some(planned) = draft.planned {
+                        timer.restore_work(planned, draft.elapsed);
+                        active_session = Some(draft.id);
+                        focus_label = draft.note;
+                        selected_task = draft.task_id.zip(draft.task_name);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => session_error = Some(format!("Recovery failed: {err}")),
+            }
+        }
 
         Self {
-            timer: Timer::new(settings.config),
+            timer,
             screen: Screen::Timer,
             window_mode: WindowMode::Full,
             on_top: settings.on_top,
@@ -252,11 +326,22 @@ impl Pomotrax {
             custom_sound_path: settings.custom_sound_path,
             global_hotkey: settings.global_hotkey,
             theme_mode: settings.theme,
-            history: storage::load_history(),
-            todos: storage::load_todos(),
+            background: settings.background,
+            history,
+            sessions,
+            active_session,
+            previous_note,
+            expanded_session: None,
+            session_error,
+            last_checkpoint: Instant::now(),
+            pending_finishes: Vec::new(),
             daily_date,
             daily_entries,
-            focus_label: String::new(),
+            selected_task,
+            task_selector_open: false,
+            history_days: Vec::new(),
+            expanded_task: None,
+            focus_label,
             editing: None,
             edit_buffer: String::new(),
             dragging_slider: None,
@@ -272,6 +357,7 @@ impl Pomotrax {
     fn advance_timer(&mut self) -> bool {
         let previous_remaining = self.timer.remaining_secs();
         let previous_phase = self.timer.phase();
+        let previous_elapsed = self.timer.elapsed_secs();
         let previous_running = self.timer.is_running();
         let finished = self.timer.poll_at(Instant::now());
         let completed = !finished.is_empty();
@@ -279,28 +365,178 @@ impl Pomotrax {
             || previous_phase != self.timer.phase()
             || previous_running != self.timer.is_running()
             || !finished.is_empty();
-        for (phase, seconds) in finished {
-            storage::append_history(phase, seconds, &self.focus_label);
+        for (index, (phase, seconds)) in finished.into_iter().enumerate() {
+            if phase == Phase::Work {
+                self.sync_focus_note();
+                let elapsed = if index == 0 && previous_phase == Phase::Work {
+                    previous_elapsed.saturating_add(previous_remaining)
+                } else {
+                    seconds
+                };
+                if self.active_session.is_none() {
+                    if let Some(db) = &self.sessions {
+                        if let Err(err) = db.record_completed_work(elapsed, &self.focus_label, self.selected_task.as_ref().map(|(id, name)| (id.as_str(), name.as_str()))) {
+                            self.session_error = Some(format!("Could not save session: {err}"));
+                        }
+                    }
+                }
+                self.finish_session(elapsed, "Completed");
+            } else if let Some(db) = &self.sessions {
+                if let Err(err) = db.record_break(phase.label(), seconds) {
+                    self.session_error = Some(format!("Could not save break: {err}"));
+                }
+            }
             self.alert(phase);
         }
         if completed {
-            self.history = storage::load_history();
+            self.refresh_history();
+            self.ensure_session();
+        }
+        if self.last_checkpoint.elapsed() >= Duration::from_secs(15) {
+            self.checkpoint_session();
+            self.retry_finishes();
         }
         changed
     }
 
+    fn sync_focus_note(&mut self) {
+        if self.editing == Some(EditTarget::FocusLabel) {
+            self.focus_label = self.edit_buffer.trim().to_string();
+            self.editing = None;
+            self.edit_buffer.clear();
+        }
+    }
+
+    fn ensure_session(&mut self) {
+        if self.timer.phase() != Phase::Work
+            || !self.timer.is_running()
+            || self.active_session.is_some()
+        {
+            return;
+        }
+        if let Some(db) = &self.sessions {
+            match db.start(self.timer.total_secs(), &self.focus_label, self.selected_task.as_ref().map(|(id, name)| (id.as_str(), name.as_str()))) {
+                Ok(id) => {
+                    self.active_session = Some(id);
+                    self.last_checkpoint = Instant::now();
+                }
+                Err(err) => {
+                    self.session_error = Some(format!("Could not start saving session: {err}"))
+                }
+            }
+        }
+    }
+
+    fn checkpoint_session(&mut self) {
+        if let (Some(db), Some(id)) = (&self.sessions, self.active_session) {
+            let note = if self.editing == Some(EditTarget::FocusLabel) {
+                &self.edit_buffer
+            } else {
+                &self.focus_label
+            };
+            if let Err(err) = db.checkpoint(
+                id,
+                self.timer.elapsed_secs(),
+                self.timer
+                    .elapsed_secs()
+                    .saturating_add(self.timer.remaining_secs()),
+                note,
+            ) {
+                self.session_error = Some(format!("Could not save session: {err}"));
+            }
+        }
+        self.last_checkpoint = Instant::now();
+    }
+
+    fn finish_session(&mut self, elapsed: u64, status: &str) {
+        if let Some(id) = self.active_session.take() {
+            self.pending_finishes
+                .push((id, elapsed, self.focus_label.clone(), status.into()));
+        }
+        if !self.focus_label.is_empty() {
+            self.previous_note = self.focus_label.clone();
+        }
+        self.focus_label.clear();
+        self.retry_finishes();
+        if let Some((id, _)) = &self.selected_task {
+            let pending = self.daily_entries.iter().any(|entry| matches!(entry,
+                DailyEntry::Todo { id: task_id, done: false, .. } if task_id == id
+            ));
+            if !pending { self.selected_task = None; }
+        }
+    }
+
+    fn retry_finishes(&mut self) {
+        let Some(db) = &self.sessions else {
+            return;
+        };
+        let before = self.pending_finishes.len();
+        self.pending_finishes.retain(|(id, elapsed, note, status)| {
+            match db.finish(*id, *elapsed, note, status) {
+                Ok(()) => false,
+                Err(err) => {
+                    self.session_error = Some(format!("Could not save session: {err}"));
+                    true
+                }
+            }
+        });
+        if self.pending_finishes.len() < before {
+            self.refresh_history();
+        }
+    }
+
+    fn refresh_history_days(&mut self) {
+        self.history_days = storage::daily_dates().into_iter().map(|date| {
+            let entries = if date == self.daily_date {
+                self.daily_entries.clone()
+            } else {
+                storage::load_daily(&date)
+            };
+            (date, entries)
+        }).collect();
+    }
+
+    fn select_task(&mut self, task: Option<(String, String)>) {
+        if self.active_session.is_some() { return; }
+        self.selected_task = task;
+        self.task_selector_open = false;
+    }
+
+    fn refresh_history(&mut self) {
+        if let Some(db) = &self.sessions {
+            match db.history() {
+                Ok(history) => self.history = history,
+                Err(err) => self.session_error = Some(format!("Could not load history: {err}")),
+            }
+        }
+    }
+
     fn toggle_timer(&mut self) {
         self.advance_timer();
+        self.sync_focus_note();
         self.timer.toggle();
+        self.ensure_session();
+        self.checkpoint_session();
     }
 
     fn skip_timer(&mut self) {
         self.advance_timer();
+        if self.timer.phase() == Phase::Work && self.active_session.is_some() {
+            self.sync_focus_note();
+            self.finish_session(self.timer.elapsed_secs(), "Skipped");
+            self.refresh_history();
+        }
         self.timer.skip();
+        self.ensure_session();
     }
 
     fn reset_timer(&mut self) {
         self.advance_timer();
+        if self.timer.phase() == Phase::Work && self.active_session.is_some() {
+            self.sync_focus_note();
+            self.finish_session(self.timer.elapsed_secs(), "Stopped");
+            self.refresh_history();
+        }
         self.timer.reset();
     }
 
@@ -313,6 +549,7 @@ impl Pomotrax {
             custom_sound_path: self.custom_sound_path.clone(),
             global_hotkey: self.global_hotkey,
             theme: self.theme_mode,
+            background: self.background,
             show_presets: self.show_presets,
             show_nudges: self.show_nudges,
         });
@@ -390,6 +627,11 @@ impl Pomotrax {
         self.save_settings();
     }
 
+    fn set_background(&mut self, background: Background) {
+        self.background = background;
+        self.save_settings();
+    }
+
     fn set_window_mode(&mut self, mode: WindowMode, window: &mut Window) {
         self.window_mode = mode;
         self.apply_on_top(window);
@@ -415,6 +657,7 @@ impl Pomotrax {
         self.custom_sound_path = defaults.custom_sound_path;
         self.global_hotkey = defaults.global_hotkey;
         self.theme_mode = defaults.theme;
+        self.background = defaults.background;
         self.show_presets = defaults.show_presets;
         self.show_nudges = defaults.show_nudges;
         self.apply_on_top(window);
@@ -432,18 +675,27 @@ impl Pomotrax {
         let Some(target) = self.editing.take() else {
             return;
         };
+        if let EditTarget::HistoryNote(id) = target {
+            if let Some(db) = &self.sessions {
+                match db.edit_note(id, &self.edit_buffer) {
+                    Ok(()) => {
+                        self.refresh_history();
+                        self.edit_buffer.clear();
+                    }
+                    Err(err) => {
+                        self.session_error = Some(format!("Could not save note: {err}"));
+                        self.editing = Some(target);
+                    }
+                }
+            } else {
+                self.editing = Some(target);
+            }
+            return;
+        }
         if target == EditTarget::FocusLabel {
             self.focus_label = self.edit_buffer.trim().to_string();
             self.edit_buffer.clear();
-            return;
-        }
-        if target == EditTarget::NewTodo {
-            let text = self.edit_buffer.trim().to_string();
-            if !text.is_empty() {
-                self.todos.push(TodoItem { text, done: false });
-                storage::save_todos(&self.todos);
-            }
-            self.edit_buffer.clear();
+            self.checkpoint_session();
             return;
         }
         if let EditTarget::DailyLine(idx) = target {
@@ -461,7 +713,7 @@ impl Pomotrax {
                     self.timer.set_config(config);
                     self.save_settings();
                 }
-                EditTarget::FocusLabel | EditTarget::DailyLine(_) | EditTarget::NewTodo => {}
+                EditTarget::FocusLabel | EditTarget::HistoryNote(_) | EditTarget::DailyLine(_) => {}
             }
         }
         self.edit_buffer.clear();
@@ -470,7 +722,15 @@ impl Pomotrax {
     fn set_daily_line_text(&mut self, index: usize, text: &str) {
         if let Some(entry) = self.daily_entries.get_mut(index) {
             match entry {
-                DailyEntry::Todo { text: t, .. } | DailyEntry::Note(t) => {
+                DailyEntry::Todo { id, text: t, .. } => {
+                    *t = text.to_string();
+                    if self.active_session.is_none() {
+                        if let Some((selected_id, name)) = &mut self.selected_task {
+                            if selected_id == id { *name = text.to_string(); }
+                        }
+                    }
+                }
+                DailyEntry::Note(t) => {
                     *t = text.to_string();
                 }
             }
@@ -500,8 +760,10 @@ impl Pomotrax {
     }
 
     fn open_todo_screen(&mut self) {
+        self.refresh_history();
         if self.daily_entries.is_empty() {
             self.daily_entries.push(DailyEntry::Todo {
+                id: storage::new_task_id(),
                 text: String::new(),
                 done: false,
                 done_at: None,
@@ -522,6 +784,7 @@ impl Pomotrax {
         self.daily_entries.insert(
             insert_at,
             DailyEntry::Todo {
+                id: storage::new_task_id(),
                 text: String::new(),
                 done: false,
                 done_at: None,
@@ -542,7 +805,8 @@ impl Pomotrax {
             *entry = match entry {
                 DailyEntry::Todo { .. } => DailyEntry::Note(text),
                 DailyEntry::Note(_) => DailyEntry::Todo {
-                    text,
+                    id: storage::new_task_id(),
+                text,
                     done: false,
                     done_at: None,
                 },
@@ -553,13 +817,18 @@ impl Pomotrax {
 
     fn toggle_daily_todo(&mut self, index: usize) {
         self.sync_active_daily_line();
-        if let Some(DailyEntry::Todo { done, done_at, .. }) = self.daily_entries.get_mut(index) {
+        if let Some(DailyEntry::Todo { id, done, done_at, .. }) = self.daily_entries.get_mut(index) {
             *done = !*done;
             *done_at = if *done {
                 Some(storage::current_hhmm())
             } else {
                 None
             };
+            if *done && self.active_session.is_none()
+                && self.selected_task.as_ref().is_some_and(|(selected, _)| selected == id)
+            {
+                self.selected_task = None;
+            }
             storage::save_daily(&self.daily_date, &self.daily_entries);
         }
     }
@@ -569,9 +838,17 @@ impl Pomotrax {
             return;
         }
         self.sync_active_daily_line();
-        self.daily_entries.remove(index);
+        let removed = self.daily_entries.remove(index);
+        if let DailyEntry::Todo { id, .. } = removed {
+            if self.active_session.is_none()
+                && self.selected_task.as_ref().is_some_and(|(selected, _)| selected == &id)
+            {
+                self.selected_task = None;
+            }
+        }
         if self.daily_entries.is_empty() {
             self.daily_entries.push(DailyEntry::Todo {
+                id: storage::new_task_id(),
                 text: String::new(),
                 done: false,
                 done_at: None,
@@ -583,29 +860,13 @@ impl Pomotrax {
         self.editing = Some(EditTarget::DailyLine(next_idx));
     }
 
-    fn toggle_todo(&mut self, index: usize) {
-        if let Some(item) = self.todos.get_mut(index) {
-            item.done = !item.done;
-            storage::save_todos(&self.todos);
-        }
-    }
-
-    fn remove_todo(&mut self, index: usize) {
-        if index < self.todos.len() {
-            self.todos.remove(index);
-            storage::save_todos(&self.todos);
-        }
-    }
-
-    fn select_todo_as_focus(&mut self, index: usize) {
-        if let Some(item) = self.todos.get(index) {
-            self.focus_label = item.text.clone();
-        }
-    }
-
     fn cancel_edit(&mut self) {
+        let cancel_focus_note = self.editing == Some(EditTarget::FocusLabel);
         self.editing = None;
         self.edit_buffer.clear();
+        if cancel_focus_note {
+            self.checkpoint_session();
+        }
     }
 
     fn handle_key_down(
@@ -626,7 +887,8 @@ impl Pomotrax {
                             matches!(self.daily_entries.get(idx), Some(DailyEntry::Todo { .. }));
                         let new_entry = if next_is_todo {
                             DailyEntry::Todo {
-                                text: String::new(),
+                                id: storage::new_task_id(),
+                text: String::new(),
                                 done: false,
                                 done_at: None,
                             }
@@ -694,14 +956,16 @@ impl Pomotrax {
                             if let Some(rest) = self.edit_buffer.strip_prefix("- [ ] ") {
                                 let rest = rest.to_string();
                                 self.daily_entries[idx] = DailyEntry::Todo {
-                                    text: rest.clone(),
+                                    id: storage::new_task_id(),
+                text: rest.clone(),
                                     done: false,
                                     done_at: None,
                                 };
                                 self.edit_buffer = rest;
                             } else if self.edit_buffer == "- " {
                                 self.daily_entries[idx] = DailyEntry::Todo {
-                                    text: String::new(),
+                                    id: storage::new_task_id(),
+                text: String::new(),
                                     done: false,
                                     done_at: None,
                                 };
@@ -716,6 +980,17 @@ impl Pomotrax {
                 return;
             }
             match key {
+                "enter"
+                    if event.keystroke.modifiers.shift
+                        && matches!(
+                            target,
+                            EditTarget::FocusLabel | EditTarget::HistoryNote(_)
+                        ) =>
+                {
+                    if self.edit_buffer.chars().count() < 2000 {
+                        self.edit_buffer.push('\n');
+                    }
+                }
                 "enter" => self.commit_edit(),
                 "escape" => self.cancel_edit(),
                 "backspace" => {
@@ -725,9 +1000,11 @@ impl Pomotrax {
                         self.edit_buffer.pop();
                     }
                 }
-                _ if matches!(target, EditTarget::FocusLabel | EditTarget::NewTodo) => {
+                _ if matches!(target, EditTarget::FocusLabel | EditTarget::HistoryNote(_)) => {
                     let limit = if target == EditTarget::FocusLabel {
-                        40
+                        2000
+                    } else if matches!(target, EditTarget::HistoryNote(_)) {
+                        2000
                     } else {
                         60
                     };
@@ -824,7 +1101,7 @@ impl Render for Pomotrax {
         };
         let root = if self.theme_mode == ThemeMode::Dark {
             root.child(
-                gpui::img(theme::midnight_background())
+                gpui::img(theme::background_image(self.background))
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -866,10 +1143,7 @@ fn main() {
                 move |window, cx| {
                     topmost::disable_snap_and_resize(window);
                     // The window starts in Full mode.
-                    topmost::set_always_on_top(
-                        window,
-                        initial_settings.on_top == OnTopMode::All,
-                    );
+                    topmost::set_always_on_top(window, initial_settings.on_top == OnTopMode::All);
                     window.on_window_should_close(cx, |window, _cx| {
                         topmost::hide(window);
                         false

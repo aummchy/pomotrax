@@ -187,11 +187,15 @@ pub fn hide(window: &Window) {
     }
 }
 
-/// Show the window again (restore it if minimized) and bring it to the front.
-pub fn show(window: &Window) {
-    if let Some(hwnd) = hwnd(window) {
-        // SAFETY: hwnd is a live window handle.
-        unsafe {
+/// Toggle after the GPUI update has released its app borrow.
+pub fn toggle_visibility_for_handle(handle: usize) {
+    let hwnd = handle as *mut c_void;
+    // SAFETY: the caller holds the handle of the live application window.
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+            ShowWindow(hwnd, SW_HIDE);
+            trim_memory();
+        } else {
             let command = if IsIconic(hwnd) != 0 {
                 SW_RESTORE
             } else {
@@ -211,14 +215,6 @@ pub fn minimize(window: &Window) {
             ShowWindow(hwnd, SW_MINIMIZE);
         }
     }
-}
-
-pub fn is_visible(window: &Window) -> bool {
-    hwnd(window).is_some_and(|hwnd| {
-        // A minimized window counts as hidden, so a tray click restores it.
-        // SAFETY: hwnd is a live window handle.
-        unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
-    })
 }
 
 const CLSCTX_INPROC_SERVER: u32 = 1;

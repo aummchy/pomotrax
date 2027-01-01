@@ -1,12 +1,12 @@
 //! Local Markdown storage for settings and history in %APPDATA%\Pomotrax\.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::theme::ThemeMode;
+use crate::theme::{Background, ThemeMode};
 use crate::timer::{
-    DEFAULT_LONG_BREAK_AFTER, DEFAULT_LONG_BREAK_SECS, DEFAULT_SHORT_BREAK_SECS,
-    DEFAULT_WORK_SECS, Phase, TimerConfig,
+    DEFAULT_LONG_BREAK_AFTER, DEFAULT_LONG_BREAK_SECS, DEFAULT_SHORT_BREAK_SECS, DEFAULT_WORK_SECS,
+    TimerConfig,
 };
 
 #[repr(C)]
@@ -26,6 +26,7 @@ unsafe extern "system" {
     fn GetLocalTime(system_time: *mut SystemTime);
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TodoItem {
     pub text: String,
@@ -35,6 +36,7 @@ pub struct TodoItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DailyEntry {
     Todo {
+        id: String,
         text: String,
         done: bool,
         done_at: Option<String>,
@@ -108,6 +110,7 @@ impl OnTopMode {
 pub struct AppSettings {
     pub config: TimerConfig,
     pub on_top: OnTopMode,
+    pub background: Background,
     pub sound_enabled: bool,
     pub sound_kind: SoundKind,
     pub custom_sound_path: String,
@@ -122,6 +125,7 @@ impl Default for AppSettings {
         Self {
             config: TimerConfig::default(),
             on_top: OnTopMode::All,
+            background: Background::Midnight,
             sound_enabled: true,
             sound_kind: SoundKind::Chime,
             custom_sound_path: String::new(),
@@ -154,30 +158,7 @@ pub fn history_path() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("history.md"))
 }
 
-pub fn todos_path() -> Option<PathBuf> {
-    data_dir().map(|dir| dir.join("todos.md"))
-}
-
-pub fn load_todos() -> Vec<TodoItem> {
-    let Some(path) = todos_path() else {
-        return Vec::new();
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_todos(&text)
-}
-
-pub fn save_todos(items: &[TodoItem]) {
-    let Some(path) = todos_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, format_todos(items));
-}
-
+#[cfg(test)]
 fn parse_todos(text: &str) -> Vec<TodoItem> {
     text.lines()
         .filter_map(|line| {
@@ -204,6 +185,7 @@ fn parse_todos(text: &str) -> Vec<TodoItem> {
         .collect()
 }
 
+#[cfg(test)]
 fn format_todos(items: &[TodoItem]) -> String {
     let mut out = String::from("# Pomotrax todos\n\n");
     for item in items {
@@ -232,7 +214,13 @@ pub fn load_daily(date: &str) -> Vec<DailyEntry> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
-    parse_daily(&text)
+    let mut entries = parse_daily(&text);
+    for (index, entry) in entries.iter_mut().enumerate() {
+        if let DailyEntry::Todo { id, .. } = entry {
+            if id.is_empty() { *id = format!("{date}-{index}"); }
+        }
+    }
+    entries
 }
 
 pub fn save_daily(date: &str, items: &[DailyEntry]) {
@@ -253,8 +241,9 @@ fn parse_daily(text: &str) -> Vec<DailyEntry> {
                 return None;
             }
             if let Some(rest) = line.strip_prefix("- [ ] ") {
-                let text = rest.trim();
+                let (text, id) = split_task_id(rest.trim());
                 return (!text.is_empty()).then(|| DailyEntry::Todo {
+                    id,
                     text: text.to_string(),
                     done: false,
                     done_at: None,
@@ -264,8 +253,10 @@ fn parse_daily(text: &str) -> Vec<DailyEntry> {
                 .strip_prefix("- [x] ")
                 .or_else(|| line.strip_prefix("- [X] "))
             {
-                let (task_text, done_at) = split_done_timestamp(rest.trim());
+                let (rest, id) = split_task_id(rest.trim());
+                let (task_text, done_at) = split_done_timestamp(rest);
                 return (!task_text.is_empty()).then(|| DailyEntry::Todo {
+                    id,
                     text: task_text.to_string(),
                     done: true,
                     done_at,
@@ -275,6 +266,40 @@ fn parse_daily(text: &str) -> Vec<DailyEntry> {
             (!note.is_empty()).then(|| DailyEntry::Note(note.to_string()))
         })
         .collect()
+}
+
+pub fn new_task_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    format!("{time}-{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed))
+}
+
+fn split_task_id(text: &str) -> (&str, String) {
+    if let Some((body, id)) = text.rsplit_once(" <!-- task:") {
+        if let Some(id) = id.strip_suffix(" -->") {
+            if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return (body.trim_end(), id.to_string());
+            }
+        }
+    }
+    (text, String::new())
+}
+
+pub fn daily_dates() -> Vec<String> {
+    let Some(dir) = data_dir() else { return Vec::new() };
+    let Ok(files) = fs::read_dir(dir.join("daily")) else { return Vec::new() };
+    let mut dates: Vec<_> = files.filter_map(Result::ok).filter_map(|file| {
+        let name = file.file_name().into_string().ok()?;
+        let date = name.strip_suffix(".md")?;
+        let bytes = date.as_bytes();
+        (bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-'
+            && bytes.iter().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()))
+            .then(|| date.to_string())
+    }).collect();
+    dates.sort_by(|a, b| b.cmp(a));
+    dates
 }
 
 fn split_done_timestamp(s: &str) -> (&str, Option<String>) {
@@ -295,21 +320,15 @@ fn format_daily(date: &str, items: &[DailyEntry]) -> String {
     let mut out = format!("# {date}\n\n## Todo\n");
     for item in items {
         match item {
-            DailyEntry::Todo {
-                text,
-                done: false,
-                ..
-            } => out.push_str(&format!("- [ ] {}\n", text.trim())),
-            DailyEntry::Todo {
-                text,
-                done: true,
-                done_at: Some(t),
-            } => out.push_str(&format!("- [x] {} @ {t}\n", text.trim())),
-            DailyEntry::Todo {
-                text,
-                done: true,
-                done_at: None,
-            } => out.push_str(&format!("- [x] {}\n", text.trim())),
+            DailyEntry::Todo { id, text, done, done_at } => {
+                let mark = if *done { "x" } else { " " };
+                out.push_str(&format!("- [{mark}] {}", text.trim()));
+                if *done {
+                    if let Some(time) = done_at { out.push_str(&format!(" @ {time}")); }
+                }
+                if !id.is_empty() { out.push_str(&format!(" <!-- task:{id} -->")); }
+                out.push('\n');
+            }
             DailyEntry::Note(text) => out.push_str(&format!("{}\n", text.trim())),
         }
     }
@@ -336,53 +355,21 @@ pub fn save_settings(settings: &AppSettings) {
     let _ = fs::write(path, format_settings(settings));
 }
 
-pub fn load_history() -> Vec<HistoryEntry> {
+pub fn read_legacy_history() -> std::io::Result<Vec<HistoryEntry>> {
     let Some(path) = history_path() else {
-        return Vec::new();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "APPDATA is unavailable",
+        ));
     };
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_history(&text)
-}
-
-pub fn append_history(phase: Phase, secs: u64, label: &str) {
-    let Some(path) = history_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(parse_history(&text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
     }
-    let mins = (secs / 60).max(1);
-    let (date, time) = local_date_time();
-    let trimmed = label.trim();
-    let line = if trimmed.is_empty() {
-        format!("- {date} {time} {} {mins} min\n", phase.label())
-    } else {
-        format!("- {date} {time} {} {mins} min — {trimmed}\n", phase.label())
-    };
-
-    let mut content = fs::read_to_string(&path).unwrap_or_else(|_| "# Pomotrax history\n\n".into());
-    if !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(&line);
-    let _ = fs::write(path, content);
 }
 
-pub fn export_history(dest: &Path) -> std::io::Result<()> {
-    let content = history_path()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .unwrap_or_else(|| "# Pomotrax history\n\nNo completed periods yet.\n".into());
-    fs::write(dest, content)
-}
-
-/// Return `(work_minutes, work_sessions)` completed today.
-pub fn today_summary(entries: &[HistoryEntry]) -> (u64, u32) {
-    let (today, _) = local_date_time();
-    summary_for_date(entries, &today)
-}
-
+#[cfg(test)]
 fn summary_for_date(entries: &[HistoryEntry], date: &str) -> (u64, u32) {
     let mut mins = 0u64;
     let mut count = 0u32;
@@ -430,6 +417,14 @@ fn local_date_time() -> (String, String) {
     )
 }
 
+pub fn local_timestamp() -> String {
+    let st = local_system_time();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        st.year, st.month, st.day, st.hour, st.minute, st.second
+    )
+}
+
 fn parse_settings(text: &str) -> AppSettings {
     let mut out = AppSettings::default();
     for line in text.lines() {
@@ -463,6 +458,11 @@ fn parse_settings(text: &str) -> AppSettings {
             "auto_start" => {
                 if let Ok(b) = val.parse::<bool>() {
                     out.config.auto_start = b;
+                }
+            }
+            "background" => {
+                if let Some(background) = Background::from_str(val) {
+                    out.background = background;
                 }
             }
             "on_top" => {
@@ -551,6 +551,7 @@ fn format_settings(s: &AppSettings) -> String {
          long_break_after: {}\n\
          auto_start: {}\n\
          on_top: {}\n\
+         background: {}\n\
          sound_enabled: {}\n\
          sound_kind: {}\n\
          custom_sound_path: {}\n\
@@ -564,6 +565,7 @@ fn format_settings(s: &AppSettings) -> String {
         s.config.long_break_after,
         s.config.auto_start,
         s.on_top.as_str(),
+        s.background.as_str(),
         s.sound_enabled,
         s.sound_kind.as_str(),
         s.custom_sound_path,
@@ -624,6 +626,7 @@ mod tests {
                 auto_start: false,
             },
             on_top: OnTopMode::CompactOnly,
+            background: Background::Aurora,
             sound_enabled: false,
             sound_kind: SoundKind::Bell,
             custom_sound_path: r"C:\Sounds\bell.wav".into(),
@@ -728,11 +731,13 @@ mod tests {
     fn daily_roundtrip_todos_timestamps_and_notes() {
         let items = vec![
             DailyEntry::Todo {
+                id: "test-1".into(),
                 text: "Ship Todo card".into(),
                 done: true,
                 done_at: Some("21:48".into()),
             },
             DailyEntry::Todo {
+                id: "test-2".into(),
                 text: "Test @ mention in task".into(),
                 done: false,
                 done_at: None,

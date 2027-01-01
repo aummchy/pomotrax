@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::storage::{OnTopMode, SoundKind};
-use crate::theme::{Palette, ThemeMode};
+use crate::theme::{Background, Palette, ThemeMode};
 use crate::timer::Phase;
 use crate::{Pomotrax, Screen, dialog};
 
@@ -67,10 +67,7 @@ impl Pomotrax {
                                     .items_center()
                                     .justify_between()
                                     .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(theme.text)
-                                            .child("Stay on top"),
+                                        div().text_sm().text_color(theme.text).child("Stay on top"),
                                     )
                                     .child(
                                         div()
@@ -287,6 +284,67 @@ impl Pomotrax {
                                             theme,
                                             cx.listener(|view, _, window, cx| {
                                                 view.set_theme_mode(ThemeMode::Slate, window);
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.text)
+                                        .child("Dark background"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(choice_button(
+                                            "background-midnight",
+                                            "Midnight",
+                                            self.background == Background::Midnight,
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.set_background(Background::Midnight);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(choice_button(
+                                            "background-dots",
+                                            "Dots",
+                                            self.background == Background::Dots,
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.set_background(Background::Dots);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(choice_button(
+                                            "background-aurora",
+                                            "Aurora",
+                                            self.background == Background::Aurora,
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.set_background(Background::Aurora);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(choice_button(
+                                            "background-bokeh",
+                                            "Bokeh",
+                                            self.background == Background::Bokeh,
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.set_background(Background::Bokeh);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(choice_button(
+                                            "background-topographic",
+                                            "Contours",
+                                            self.background == Background::Topographic,
+                                            theme,
+                                            cx.listener(|view, _, _, cx| {
+                                                view.set_background(Background::Topographic);
                                                 cx.notify();
                                             }),
                                         )),

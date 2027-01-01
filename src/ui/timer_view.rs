@@ -172,23 +172,23 @@ impl Pomotrax {
             format!("Paused · {} min", self.timer.total_secs() / 60)
         };
 
-        let is_editing_todo = self.editing == Some(EditTarget::NewTodo);
-        let todo_input_text = if is_editing_todo {
-            if self.edit_buffer.is_empty() {
-                "Type task… (Enter)".to_string()
-            } else {
-                format!("{}|", self.edit_buffer)
-            }
+        let editing_note = self.editing == Some(EditTarget::FocusLabel);
+        let note_text = if editing_note {
+            &self.edit_buffer
         } else {
-            "+ Add a task…".to_string()
+            &self.focus_label
         };
-        let pending_todos = self.todos.iter().filter(|t| !t.done).count();
 
         let work_mins = config.work_secs / 60;
         let short_mins = config.short_break_secs / 60;
 
         div()
+            .id("timer-screen-scroll")
             .size_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+            .w_full()
             .flex()
             .flex_col()
             .p(px(style::PAGE_PADDING))
@@ -254,9 +254,14 @@ impl Pomotrax {
                                     cx.notify();
                                 }),
                             ))
-                            .child(icon_button("minimize-window", "–", theme, |_, window, _| {
-                                topmost::minimize(window);
-                            }))
+                            .child(icon_button(
+                                "minimize-window",
+                                "–",
+                                theme,
+                                |_, window, _| {
+                                    topmost::minimize(window);
+                                },
+                            ))
                             .child(icon_button("hide-to-tray", "×", theme, |_, window, _| {
                                 topmost::hide(window);
                             })),
@@ -287,7 +292,9 @@ impl Pomotrax {
                         "History",
                         theme,
                         cx.listener(|view, _, _, cx| {
-                            view.history = storage::load_history();
+                            view.sync_focus_note();
+                            view.refresh_history();
+                            view.refresh_history_days();
                             view.export_note = None;
                             view.screen = Screen::History;
                             cx.notify();
@@ -519,101 +526,49 @@ impl Pomotrax {
                         }),
                     )),
             )
-            .child({
-                let mut list = div()
-                    .id("todo-scroll")
-                    .max_h(px(60.0))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .overflow_y_scroll();
-
-                if self.todos.is_empty() {
-                    list = list.child(
-                        div()
-                            .py_1()
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child("No tasks yet — add one above."),
-                    );
-                } else {
-                    for (idx, item) in self.todos.iter().enumerate() {
-                        let done = item.done;
-                        let is_active = !done && self.focus_label == item.text;
-                        list = list.child(
-                            div()
-                                .id(("todo-row", idx))
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .rounded(style::RADIUS_SM)
-                                .bg(if is_active {
-                                    theme.surface_hover
-                                } else {
-                                    theme.background
-                                })
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id(("todo-toggle", idx))
-                                        .w(px(20.0))
-                                        .h(px(20.0))
-                                        .rounded(style::RADIUS_SM)
-                                        .bg(if done { accent } else { theme.surface_hover })
-                                        .border_1()
-                                        .border_color(if done { accent } else { theme.border })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(if done {
-                                            theme.on_accent
-                                        } else {
-                                            theme.muted
-                                        })
+            .child(
+                div().flex().flex_col().gap_1()
+                    .child(div().text_xs().text_color(theme.muted).child("Task"))
+                    .child(
+                        div().id("task-selector").w_full().p_2().rounded(style::RADIUS_SM)
+                            .bg(theme.surface).border_1().border_color(theme.border)
+                            .cursor_pointer().text_sm().text_color(theme.text)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if view.active_session.is_none() {
+                                    view.task_selector_open = !view.task_selector_open;
+                                }
+                                cx.notify();
+                            }))
+                            .child(format!("{}  ▾", self.selected_task.as_ref()
+                                .map(|(_, name)| name.as_str()).unwrap_or("No task")))
+                    )
+                    .when(self.task_selector_open && self.active_session.is_none(), |el| {
+                        let mut options = div().id("task-options").max_h(px(150.0))
+                            .overflow_y_scroll().flex().flex_col().gap_1()
+                            .child(ghost_button("no-task", "No task", theme,
+                                cx.listener(|view, _, _, cx| {
+                                    view.select_task(None);
+                                    cx.notify();
+                                })));
+                        for (index, entry) in self.daily_entries.iter().enumerate() {
+                            if let storage::DailyEntry::Todo { id, text, done: false, .. } = entry {
+                                if text.trim().is_empty() { continue; }
+                                let task = (id.clone(), text.clone());
+                                options = options.child(
+                                    div().id(("task-option", index)).cursor_pointer()
+                                        .p_2().text_sm().text_color(theme.text)
                                         .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.toggle_todo(idx);
+                                            view.select_task(Some(task.clone()));
                                             cx.notify();
                                         }))
-                                        .child(if done { "✓" } else { "" }),
-                                )
-                                .child(
-                                    div()
-                                        .id(("todo-text", idx))
-                                        .flex_1()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(if done { theme.muted } else { theme.text })
-                                        .when(done, |el| el.line_through())
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.select_todo_as_focus(idx);
-                                            cx.notify();
-                                        }))
-                                        .child(item.text.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .id(("todo-del", idx))
-                                        .px_1()
-                                        .rounded(style::RADIUS_SM)
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .hover(move |style| style.bg(theme.surface_hover))
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.remove_todo(idx);
-                                            cx.notify();
-                                        }))
-                                        .child("×"),
-                                ),
-                        );
-                    }
-                }
-
+                                        .child(text.clone())
+                                );
+                            }
+                        }
+                        el.child(options)
+                    })
+            )
+            .child(
                 card(theme)
                     .gap_2()
                     .child(
@@ -621,44 +576,76 @@ impl Pomotrax {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted)
-                                    .child(format!("To-Do ({pending_todos} left)")),
+                                    .child("Session Notes"),
                             )
-                            .child(
-                                div()
-                                    .id("todo-add-trigger")
-                                    .flex_1()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(style::RADIUS_SM)
-                                    .bg(theme.background)
-                                    .border_1()
-                                    .border_color(if is_editing_todo {
-                                        accent
-                                    } else {
-                                        theme.border
-                                    })
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(if is_editing_todo {
-                                        theme.text
-                                    } else {
-                                        theme.muted
-                                    })
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.editing = Some(EditTarget::NewTodo);
-                                        view.edit_buffer.clear();
-                                        cx.notify();
-                                    }))
-                                    .child(todo_input_text),
+                            .when(
+                                !self.previous_note.is_empty() && note_text.is_empty(),
+                                |el| {
+                                    el.child(ghost_button(
+                                        "reuse-note",
+                                        "Use previous note",
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.focus_label = view.previous_note.clone();
+                                            view.editing = None;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                },
                             ),
                     )
-                    .when(!self.todos.is_empty(), |el| el.child(list))
-            })
+                    .child(
+                        div()
+                            .id("session-note")
+                            .w_full()
+                            .min_h(px(42.0))
+                            .px_2()
+                            .py_2()
+                            .rounded(style::RADIUS_SM)
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(if editing_note { accent } else { theme.border })
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(if note_text.is_empty() {
+                                theme.muted
+                            } else {
+                                theme.text
+                            })
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.edit_buffer = view.focus_label.clone();
+                                view.editing = Some(EditTarget::FocusLabel);
+                                cx.notify();
+                            }))
+                            .child(if note_text.is_empty() {
+                                if editing_note {
+                                    "Type a note... |".to_string()
+                                } else {
+                                    "What are you working on?".to_string()
+                                }
+                            } else if editing_note {
+                                format!("{note_text}|")
+                            } else {
+                                note_text.clone()
+                            }),
+                    )
+                    .when(editing_note, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child("Enter to finish · Shift+Enter for a new line"),
+                        )
+                    })
+                    .when_some(self.session_error.clone(), |el, error| {
+                        el.child(div().text_xs().text_color(theme.text).child(error))
+                    }),
+            )
+            )
     }
 }

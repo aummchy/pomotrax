@@ -55,6 +55,7 @@ pub struct Timer {
     last_tick: Option<Instant>,
     paused_elapsed: Duration,
     work_periods_done: u32,
+    phase_elapsed: u64,
 }
 
 impl Timer {
@@ -68,6 +69,7 @@ impl Timer {
             last_tick: None,
             paused_elapsed: Duration::ZERO,
             work_periods_done: 0,
+            phase_elapsed: 0,
         }
     }
 
@@ -94,6 +96,20 @@ impl Timer {
     /// Length of the current period at its start (for the progress ring).
     pub fn total_secs(&self) -> u64 {
         self.phase_total_secs
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        self.phase_elapsed
+    }
+
+    pub fn restore_work(&mut self, planned: u64, elapsed: u64) {
+        self.phase = Phase::Work;
+        self.phase_total_secs = planned.max(elapsed.saturating_add(1));
+        self.remaining_secs = self.phase_total_secs - elapsed;
+        self.phase_elapsed = elapsed;
+        self.running = false;
+        self.last_tick = None;
+        self.paused_elapsed = Duration::ZERO;
     }
 
     /// Fraction of the current period that has elapsed, from 0.0 to 1.0.
@@ -184,6 +200,9 @@ impl Timer {
         if !self.running {
             return None;
         }
+        self.phase_elapsed = self
+            .phase_elapsed
+            .saturating_add(secs.min(self.remaining_secs));
         match self.remaining_secs.checked_sub(secs) {
             Some(left) if left > 0 => {
                 self.remaining_secs = left;
@@ -210,6 +229,7 @@ impl Timer {
         };
         self.remaining_secs = self.phase_secs();
         self.phase_total_secs = self.remaining_secs;
+        self.phase_elapsed = 0;
         self.paused_elapsed = Duration::ZERO;
         if self.running {
             self.last_tick = Some(now);
@@ -223,6 +243,7 @@ impl Timer {
         self.paused_elapsed = Duration::ZERO;
         self.remaining_secs = self.phase_secs();
         self.phase_total_secs = self.remaining_secs;
+        self.phase_elapsed = 0;
     }
 
     /// Nudge the remaining time by `delta_mins` (at least 1 minute remaining).
@@ -246,6 +267,7 @@ impl Timer {
         self.phase = self.next_phase();
         self.remaining_secs = self.phase_secs();
         self.phase_total_secs = self.remaining_secs;
+        self.phase_elapsed = 0;
         self.running = self.config.auto_start;
     }
 

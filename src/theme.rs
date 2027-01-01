@@ -135,15 +135,63 @@ impl Palette {
     }
 }
 
-/// The dark theme uses a static, embedded texture shared across renders.
-pub fn midnight_background() -> std::sync::Arc<gpui::Image> {
-    static IMAGE: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
-    IMAGE
-        .get_or_init(|| {
+/// Background picture for the Dark theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background {
+    Midnight,
+    Dots,
+    Aurora,
+    Bokeh,
+    Topographic,
+}
+
+impl Background {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Midnight => "midnight",
+            Self::Dots => "dots",
+            Self::Aurora => "aurora",
+            Self::Bokeh => "bokeh",
+            Self::Topographic => "topographic",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "midnight" => Some(Self::Midnight),
+            "dots" => Some(Self::Dots),
+            "aurora" => Some(Self::Aurora),
+            "bokeh" => Some(Self::Bokeh),
+            "topographic" => Some(Self::Topographic),
+            _ => None,
+        }
+    }
+}
+
+/// Decode each background once and share it across renders.
+pub fn background_image(background: Background) -> std::sync::Arc<gpui::Image> {
+    static IMAGES: std::sync::OnceLock<[std::sync::Arc<gpui::Image>; 5]> =
+        std::sync::OnceLock::new();
+    let all = IMAGES.get_or_init(|| {
+        let load = |bytes: &[u8]| {
             std::sync::Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
-                include_bytes!("../assets/midnight-teal.png").to_vec(),
+                bytes.to_vec(),
             ))
-        })
-        .clone()
+        };
+        [
+            load(include_bytes!("../assets/midnight-navy.png")),
+            load(include_bytes!("../assets/background-dots.png")),
+            load(include_bytes!("../assets/background-aurora.png")),
+            load(include_bytes!("../assets/background-bokeh.png")),
+            load(include_bytes!("../assets/background-topographic.png")),
+        ]
+    });
+    match background {
+        Background::Midnight => all[0].clone(),
+        Background::Dots => all[1].clone(),
+        Background::Aurora => all[2].clone(),
+        Background::Bokeh => all[3].clone(),
+        Background::Topographic => all[4].clone(),
+    }
 }

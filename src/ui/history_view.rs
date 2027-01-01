@@ -1,4 +1,4 @@
-//! History list and Markdown export view.
+//! Date-grouped session history and note editing.
 
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -6,26 +6,43 @@ use gpui::{
 };
 
 use crate::theme::Palette;
-use crate::{Pomotrax, Screen, dialog, storage};
+use crate::storage::DailyEntry;
+use crate::{EditTarget, Pomotrax, Screen, dialog};
 
-use super::format_hours_mins;
 use super::style;
 use super::widgets::{card, choice_button, ghost_button, screen_header};
 
+fn duration(seconds: u64) -> String {
+    format!("{}m {:02}s", seconds / 60, seconds % 60)
+}
+
 impl Pomotrax {
     pub(crate) fn history_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
-        let (today_mins, today_count) = storage::today_summary(&self.history);
-        let summary_text = format!(
-            "Today: {} · {} work {}",
-            format_hours_mins(today_mins),
-            today_count,
-            if today_count == 1 {
-                "session"
-            } else {
-                "sessions"
-            }
-        );
-
+        let today = crate::storage::today_date();
+        let focused: u64 = self
+            .history
+            .iter()
+            .filter(|s| {
+                s.phase == "Work"
+                    && s.ended_at
+                        .as_deref()
+                        .or(s.started_at.as_deref())
+                        .is_some_and(|t| t.starts_with(&today))
+            })
+            .map(|s| s.elapsed)
+            .sum();
+        let count = self
+            .history
+            .iter()
+            .filter(|s| {
+                s.phase == "Work"
+                    && s.status == "Completed"
+                    && s.ended_at
+                        .as_deref()
+                        .or(s.started_at.as_deref())
+                        .is_some_and(|t| t.starts_with(&today))
+            })
+            .count();
         let mut list = div()
             .id("history-scroll")
             .flex_1()
@@ -33,80 +50,187 @@ impl Pomotrax {
             .flex_col()
             .gap_2()
             .overflow_y_scroll();
-
-        if self.history.is_empty() {
-            list = list.child(
-                card(theme).child(
-                    div()
-                        .py_6()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child("No completed periods yet."),
-                ),
-            );
-        } else {
-            for entry in &self.history {
-                let phase_color = match entry.phase.as_str() {
-                    "Work" => theme.work,
-                    "Short break" => theme.short_break,
-                    "Long break" => theme.long_break,
-                    _ => theme.accent,
+        let mut task_index = 0usize;
+        for (date, entries) in &self.history_days {
+            if !entries.iter().any(|e| matches!(e, DailyEntry::Todo { .. })) {
+                continue;
+            }
+            list = list.child(div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted).child(format!("{date} · Tasks")));
+            for entry in entries {
+                let DailyEntry::Todo { id, text, done, done_at } = entry else { continue };
+                task_index += 1;
+                let linked: Vec<_> = self.history.iter()
+                    .filter(|s| s.task_id.as_ref() == Some(id)).collect();
+                let focused: u64 = linked.iter().filter(|s| s.phase == "Work")
+                    .map(|s| s.elapsed).sum();
+                let expanded = self.expanded_task.as_ref() == Some(id);
+                let task_id = id.clone();
+                let status = if *done {
+                    format!("Completed {}", done_at.as_deref().unwrap_or("· time unknown"))
+                } else {
+                    "Pending".to_string()
                 };
-                list = list.child(
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_2()
-                        .rounded(style::RADIUS_MD)
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().size(px(8.0)).rounded_full().bg(phase_color))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .child(match &entry.label {
-                                            Some(lbl) => format!("{} — {lbl}", entry.phase),
-                                            None => entry.phase.clone(),
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted)
-                                        .child(format!("{} {}", entry.date, entry.time)),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(format!("{} min", entry.minutes)),
-                                ),
-                        ),
-                );
+                let mut task = card(theme).gap_1().child(
+                    div().id(("history-task", task_index)).cursor_pointer()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.expanded_task = if view.expanded_task.as_ref() == Some(&task_id) {
+                                None
+                            } else { Some(task_id.clone()) };
+                            cx.notify();
+                        }))
+                        .text_sm().text_color(theme.text)
+                        .child(format!("{} {text}  {}", if *done { "☑" } else { "☐" },
+                            if expanded { "▴" } else { "▾" }))
+                ).child(div().text_xs().text_color(theme.muted)
+                    .child(format!("{status} · {} focused", duration(focused))));
+                if expanded {
+                    for session in linked {
+                        task = task.child(div().text_xs().text_color(theme.muted).child(format!(
+                            "{} · {} · {} · {}{}",
+                            session.ended_at.as_deref().unwrap_or("Unknown time"),
+                            session.phase, duration(session.elapsed), session.status,
+                            if session.note.is_empty() { String::new() } else { format!(" · {}", session.note) }
+                        )));
+                    }
+                }
+                list = list.child(task);
             }
         }
-
+        list = list.child(div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted).child("Focus sessions"));
+        let mut last_date = String::new();
+        for entry in &self.history {
+            let stamp = entry
+                .ended_at
+                .as_deref()
+                .or(entry.started_at.as_deref())
+                .unwrap_or("");
+            let date = stamp.get(..10).unwrap_or("Unknown date");
+            if date != last_date {
+                last_date = date.to_string();
+                list = list.child(
+                    div()
+                        .pt_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .child(if date == today {
+                            format!("Today · {date}")
+                        } else {
+                            date.to_string()
+                        }),
+                );
+            }
+            let id = entry.id;
+            let expanded = self.expanded_session == Some(id);
+            let editing = self.editing == Some(EditTarget::HistoryNote(id));
+            let time = stamp.get(11..16).unwrap_or("—");
+            let heading = format!("{time}  ·  {}  ·  {}", entry.phase, duration(entry.elapsed));
+            list = list.child(
+                card(theme)
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(("session-row", id as usize))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if matches!(view.editing, Some(EditTarget::HistoryNote(_))) {
+                                    view.cancel_edit();
+                                }
+                                view.expanded_session = if view.expanded_session == Some(id) {
+                                    None
+                                } else {
+                                    Some(id)
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(heading),
+                            )
+                            .child(div().text_xs().text_color(theme.accent).child(format!(
+                                "{} {}",
+                                entry.status,
+                                if expanded { "▴" } else { "▾" }
+                            ))),
+                    )
+                    .when(!entry.note.is_empty() && !expanded, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted)
+                                .child(entry.note.clone()),
+                        )
+                    })
+                    .when_some(entry.task_name.clone(), |el, name| {
+                        el.child(div().text_xs().text_color(theme.muted).child(name))
+                    })
+                    .when(expanded, |el| {
+                        el.child(div().text_xs().text_color(theme.muted).child(format!(
+                            "Started {} · Ended {} · Planned {}",
+                            entry.started_at.as_deref().unwrap_or("unknown"),
+                            entry.ended_at.as_deref().unwrap_or("unknown"),
+                            entry.planned.map(duration).unwrap_or_else(|| "unknown".into())
+                        )))
+                        .child(if editing {
+                            format!("{}|", self.edit_buffer)
+                        } else if entry.note.is_empty() {
+                            "No note".into()
+                        } else {
+                            entry.note.clone()
+                        })
+                        .child(if editing {
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(ghost_button(
+                                    "save-note",
+                                    "Save note",
+                                    theme,
+                                    cx.listener(|view, _, _, cx| {
+                                        view.commit_edit();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(ghost_button(
+                                    "cancel-note",
+                                    "Cancel",
+                                    theme,
+                                    cx.listener(|view, _, _, cx| {
+                                        view.cancel_edit();
+                                        cx.notify();
+                                    }),
+                                ))
+                        } else {
+                            div().child(ghost_button(
+                                "edit-note",
+                                "Edit note",
+                                theme,
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit_buffer = view
+                                        .history
+                                        .iter()
+                                        .find(|s| s.id == id)
+                                        .map(|s| s.note.clone())
+                                        .unwrap_or_default();
+                                    view.editing = Some(EditTarget::HistoryNote(id));
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                    }),
+            );
+        }
+        if self.history.is_empty() {
+            list = list.child(card(theme).child("No sessions saved yet."));
+        }
         div()
             .size_full()
             .flex()
@@ -122,6 +246,7 @@ impl Pomotrax {
                     "← Back",
                     theme,
                     cx.listener(|view, _, _, cx| {
+                        view.cancel_edit();
                         view.screen = Screen::Timer;
                         cx.notify();
                     }),
@@ -135,10 +260,38 @@ impl Pomotrax {
                         if let Some(dest) =
                             dialog::save_markdown_dialog(window, "pomotrax-history.md")
                         {
-                            view.export_note = match storage::export_history(&dest) {
-                                Ok(()) => Some(format!("Exported to {}", dest.display())),
-                                Err(err) => Some(format!("Export failed: {err}")),
-                            };
+                            let mut md = String::from("# Pomotrax history\n\n");
+                            md.push_str("## Tasks\n\n");
+                            for (date, entries) in &view.history_days {
+                                md.push_str(&format!("### {date}\n\n"));
+                                for entry in entries {
+                                    if let DailyEntry::Todo { id, text, done, done_at } = entry {
+                                        let seconds: u64 = view.history.iter()
+                                            .filter(|s| s.task_id.as_ref() == Some(id) && s.phase == "Work")
+                                            .map(|s| s.elapsed).sum();
+                                        md.push_str(&format!("- [{}] {} · {} · {} focused\n",
+                                            if *done { "x" } else { " " }, text,
+                                            if *done { format!("Completed {}", done_at.as_deref().unwrap_or("at unknown time")) } else { "Pending".into() },
+                                            duration(seconds)));
+                                    }
+                                }
+                                md.push('\n');
+                            }
+                            md.push_str("## Focus sessions\n\n");
+                            for s in &view.history {
+                                md.push_str(&format!(
+                                    "- {} · {} · {} · {} · {}\n",
+                                    s.ended_at.as_deref().unwrap_or("Unknown date"),
+                                    s.phase,
+                                    duration(s.elapsed),
+                                    s.status,
+                                    format!("{}{}", s.task_name.as_ref().map(|n| format!("{n} · ")).unwrap_or_default(), s.note.replace('\n', " "))
+                                ));
+                            }
+                            view.export_note = Some(match std::fs::write(&dest, md) {
+                                Ok(()) => format!("Exported to {}", dest.display()),
+                                Err(err) => format!("Export failed: {err}"),
+                            });
                             cx.notify();
                         }
                     }),
@@ -147,20 +300,13 @@ impl Pomotrax {
             .when_some(self.export_note.clone(), |el, note| {
                 el.child(div().text_xs().text_color(theme.accent).child(note))
             })
-            .child(
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(style::RADIUS_MD)
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .child(summary_text),
-            )
+            .when_some(self.session_error.clone(), |el, error| {
+                el.child(div().text_xs().text_color(theme.text).child(error))
+            })
+            .child(card(theme).child(format!(
+                "Today · {} focused · {count} completed",
+                duration(focused)
+            )))
             .child(list)
     }
 }

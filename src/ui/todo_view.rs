@@ -69,8 +69,11 @@ impl Pomotrax {
             let is_placeholder = !is_editing_line && entry.text().is_empty();
 
             match entry {
-                DailyEntry::Todo { done, done_at, .. } => {
+                DailyEntry::Todo { id, done, done_at, .. } => {
                     let done = *done;
+                    let focused: u64 = self.history.iter()
+                        .filter(|s| s.task_id.as_ref() == Some(id) && s.phase == "Work")
+                        .map(|s| s.elapsed).sum();
                     row = row
                         .child(
                             div()
@@ -119,6 +122,10 @@ impl Pomotrax {
                                     .text_color(theme.muted)
                                     .child(format!("@ {t}")),
                             )
+                        })
+                        .when(focused > 0, |el| {
+                            el.child(div().text_xs().text_color(theme.muted)
+                                .child(format!("{}m", focused / 60)))
                         });
                 }
                 DailyEntry::Note(_) => {
