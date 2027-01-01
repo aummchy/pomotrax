@@ -1,79 +1,111 @@
 # Pomotrax
 
-A small, fast, low-RAM focus timer for Windows 11, based on the Pomodoro
-technique. Written in Rust with GPUI.
+An open-source Pomodoro timer for Windows 11, implemented in Rust with GPUI.
+Pomotrax supports configurable focus and break periods, daily tasks, and local
+session history.
 
-## What it does
+## Screenshot
 
-- **Timer core:** Work period (30 min by default), short break (1 min), and
-  long break (15 min after 4 work periods). Start, pause, reset, skip, and
-  optional auto-start of the next period.
-- **Fast adjustments:** Quick presets (`25/5`, `30/1`, `50/10`), `−5m`/`−1m`/
-  `+1m`/`+5m` nudges, finish-time forecast (`Ends at HH:MM`), and click-to-type
-  minutes on the clock or in Settings.
-- **Views:** Borderless Full view (`560×700`) and Compact Mini view
-  (`286×76`) with phase accent colors, progress ring, cycle dots, and
-  Windows taskbar progress.
-- **Tasks & daily notes:** Quick To-Do list on the timer screen (`todos.md`)
-  plus a Daily Todo & Notes view (`daily/YYYY-MM-DD.md`).
-- **Local Markdown data & export:** `settings.md`, `history.md`, `todos.md`,
-  and `daily/YYYY-MM-DD.md` in `%APPDATA%\Pomotrax\`, plus Markdown export via
-  the Windows Save dialog.
-- **Alerts:** Built-in Chime, synthesized Bell/Pulse, or custom `.wav` file,
-  paired with a Windows toast notification.
-- **Themes & tray:** Dark, Light, Frost, Frost Light (Mica frosted glass), and
-  Slate themes, selected in Settings → Appearance. Closing (`×`) hides to the
-  system tray and trims RAM while the timer keeps running; tray menu has
-  Start/Pause, Skip, Show window, and Exit.
-- **Shortcuts:** `Space` (start/pause), `S` (skip), `R` (reset), `Ctrl+M`
-  (mini/full), `Esc` (back), and an optional `Ctrl+Alt+Space` global hotkey.
+![Pomotrax full timer view](assets/screenshots/timer.jpg)
 
-## How to run
+## Features
 
-You need:
+### Timer
+
+- Start, pause, reset, and skip work and break periods.
+- Configure work, short-break, and long-break durations and the number of
+  completed work periods before a long break.
+- Select a duration preset or adjust the current period.
+- Enable automatic transitions between periods.
+- Switch between Full, Small, and Tiny views. The timer continues running
+  when the window is hidden in the system tray.
+
+### Tasks and history
+
+The Todo screen stores tasks and notes by date. The timer can associate a
+focus session with a task and an optional session note. Completing a session
+does not change the task's completion status.
+
+History groups tasks by date and preserves their Todo order. Each task shows
+its status, completion time when available, and accumulated focus time.
+Expand a task to view its linked sessions. Session notes can be edited in
+History, and records can be exported as Markdown.
+
+### Windows integration
+
+Pomotrax supports always-on-top modes, taskbar progress, system tray controls,
+and end-of-period notifications. Alerts can use a built-in sound or a custom
+WAV file.
+
+### Appearance
+
+Settings include light and dark themes, background selection, and controls
+for showing duration presets and adjustment buttons on the timer.
+
+## Performance
+
+The following medians come from three clean release launches on Windows 11
+on 2027-01-01. Memory was measured five seconds after launch, summing all
+processes belonging to each application.
+
+| Application | Working set | Private memory |
+| --- | ---: | ---: |
+| Pomotrax | 91.6 MB | 74.4 MB |
+| Pomatez 1.11.0 | 472.2 MB | 261.1 MB |
+
+Measurements apply to the tested builds and machine. Windows can trim the
+working set when Pomotrax is hidden in the tray.
+
+## Build and Run
+
+### Requirements
 
 - Windows 11
-- Rust with the MSVC toolchain (https://rustup.rs)
-- Visual Studio Build Tools with the C++ tools, and a Windows 10 or 11 SDK
-  (https://gpui.rs/docs/platforms/windows)
+- Rust with the MSVC toolchain
+- Visual Studio C++ Build Tools
+- Windows SDK
 
-Then open a terminal in the project folder and run:
+Run from the repository root
 
-```
+```powershell
 cargo run --release
 ```
 
-To build without running:
+To compile without launching the application
 
-```
+```powershell
 cargo build --release
 ```
 
-The `.exe` is in `target\release\pomotrax.exe`.
+The release executable is written to `target\release\pomotrax.exe`.
+Run the test suite with `cargo test`.
 
-## RAM test
+## Keyboard Shortcuts
 
-Measured on this PC on 2027-01-01. Each app: 3 clean launches, 5 s after
-launch, all processes added up.
+These shortcuts apply while the Pomotrax window is active. Text editors
+handle their own input while editing.
 
-| App | Processes | Working Set | Private memory |
-|---|---|---|---|
-| Pomatez (Electron) | 5 | 472.2 MB | 261.1 MB |
-| Pomotrax | 1 | 91.6 MB | 74.4 MB |
+| Shortcut | Action |
+| --- | --- |
+| Space | Start or pause |
+| S | Skip period |
+| R | Reset timer |
+| Ctrl+M | Toggle Full and Small views |
+| Esc | Cancel editing or return to the timer |
 
-Pomotrax uses about one fifth of the RAM that an Electron-based timer uses.
+## Data Storage
 
-## Tests
+Application data is stored under `%APPDATA%\Pomotrax\`.
 
-```
-cargo test
-```
+| File | Purpose |
+| --- | --- |
+| `settings.md` | Application preferences |
+| `daily/YYYY-MM-DD.md` | Daily tasks and notes |
+| `pomotrax.db` | SQLite session records and recovery checkpoints |
 
-## Status
-
-Active development. The timer core, Full and Mini views, themes, system tray,
-taskbar progress, alerts, local `.md` storage, daily todos/notes, history
-export, and shortcuts are implemented.
+The History screen exports session and task records to a Markdown file.
+Legacy `history.md` records are imported once and the original file is
+preserved.
 
 ## License
 
