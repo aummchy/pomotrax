@@ -138,7 +138,6 @@ impl Palette {
 /// Background picture for the Dark theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
-    Midnight,
     Dots,
     Aurora,
     Bokeh,
@@ -148,7 +147,6 @@ pub enum Background {
 impl Background {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Midnight => "midnight",
             Self::Dots => "dots",
             Self::Aurora => "aurora",
             Self::Bokeh => "bokeh",
@@ -158,7 +156,6 @@ impl Background {
 
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "midnight" => Some(Self::Midnight),
             "dots" => Some(Self::Dots),
             "aurora" => Some(Self::Aurora),
             "bokeh" => Some(Self::Bokeh),
@@ -168,9 +165,9 @@ impl Background {
     }
 }
 
-/// Decode each background once and share it across renders.
+/// Decode each picture background once and share it across renders.
 pub fn background_image(background: Background) -> std::sync::Arc<gpui::Image> {
-    static IMAGES: std::sync::OnceLock<[std::sync::Arc<gpui::Image>; 5]> =
+    static IMAGES: std::sync::OnceLock<[std::sync::Arc<gpui::Image>; 4]> =
         std::sync::OnceLock::new();
     let all = IMAGES.get_or_init(|| {
         let load = |bytes: &[u8]| {
@@ -180,7 +177,6 @@ pub fn background_image(background: Background) -> std::sync::Arc<gpui::Image> {
             ))
         };
         [
-            load(include_bytes!("../assets/midnight-navy.png")),
             load(include_bytes!("../assets/background-dots.png")),
             load(include_bytes!("../assets/background-aurora.png")),
             load(include_bytes!("../assets/background-bokeh.png")),
@@ -188,10 +184,9 @@ pub fn background_image(background: Background) -> std::sync::Arc<gpui::Image> {
         ]
     });
     match background {
-        Background::Midnight => all[0].clone(),
-        Background::Dots => all[1].clone(),
-        Background::Aurora => all[2].clone(),
-        Background::Bokeh => all[3].clone(),
-        Background::Topographic => all[4].clone(),
+        Background::Dots => all[0].clone(),
+        Background::Aurora => all[1].clone(),
+        Background::Bokeh => all[2].clone(),
+        Background::Topographic => all[3].clone(),
     }
 }

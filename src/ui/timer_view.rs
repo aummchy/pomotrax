@@ -91,7 +91,7 @@ impl Pomotrax {
                                 "small-expand",
                                 theme,
                                 cx.listener(|view, _, window, cx| {
-                                    view.set_window_mode(WindowMode::Full, window);
+                                    view.set_window_mode(WindowMode::Full, window, cx);
                                     cx.notify();
                                 }),
                             )),
@@ -151,13 +151,18 @@ impl Pomotrax {
                 "tiny-expand",
                 theme,
                 cx.listener(|view, _, window, cx| {
-                    view.set_window_mode(WindowMode::Full, window);
+                    view.set_window_mode(WindowMode::Full, window, cx);
                     cx.notify();
                 }),
             ))
     }
 
-    pub(crate) fn timer_view(&self, cx: &mut Context<Self>, theme: Palette) -> impl IntoElement {
+    pub(crate) fn timer_view(
+        &self,
+        cx: &mut Context<Self>,
+        theme: Palette,
+        maximized: bool,
+    ) -> impl IntoElement {
         let phase = self.timer.phase();
         let accent = theme.phase_accent(phase);
         let config = self.timer.config();
@@ -203,7 +208,8 @@ impl Pomotrax {
                         div()
                             .id("full-drag")
                             .flex_1()
-                            .h(px(28.0))
+                            .min_w_0()
+                            .h(px(30.0))
                             .flex()
                             .items_center()
                             .cursor_grab()
@@ -241,7 +247,7 @@ impl Pomotrax {
                                 "Small",
                                 theme,
                                 cx.listener(|view, _, window, cx| {
-                                    view.set_window_mode(WindowMode::Small, window);
+                                    view.set_window_mode(WindowMode::Small, window, cx);
                                     cx.notify();
                                 }),
                             ))
@@ -250,7 +256,7 @@ impl Pomotrax {
                                 "Tiny",
                                 theme,
                                 cx.listener(|view, _, window, cx| {
-                                    view.set_window_mode(WindowMode::Tiny, window);
+                                    view.set_window_mode(WindowMode::Tiny, window, cx);
                                     cx.notify();
                                 }),
                             ))
@@ -261,6 +267,14 @@ impl Pomotrax {
                                 |_, window, _| {
                                     topmost::minimize(window);
                                 },
+                            ))
+                            .child(icon_button(
+                                "maximize-window",
+                                if maximized { "❐" } else { "□" },
+                                theme,
+                                cx.listener(|view, _, window, cx| {
+                                    view.toggle_maximize(window, cx);
+                                }),
                             ))
                             .child(icon_button("hide-to-tray", "×", theme, |_, window, _| {
                                 topmost::hide(window);

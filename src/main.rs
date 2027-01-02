@@ -47,6 +47,12 @@ enum Screen {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryTab {
+    Tasks,
+    Sessions,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum EditTarget {
     FocusLabel,
     HistoryNote(i64),
@@ -120,6 +126,8 @@ struct Pomotrax {
     show_presets: bool,
     show_nudges: bool,
     history: Vec<Session>,
+    history_tab: HistoryTab,
+    history_date: Option<String>,
     sessions: Option<Sessions>,
     active_session: Option<i64>,
     previous_note: String,
@@ -129,6 +137,8 @@ struct Pomotrax {
     pending_finishes: Vec<(i64, u64, String, String)>,
     daily_date: String,
     daily_entries: Vec<DailyEntry>,
+    todo_date: String,
+    todo_entries: Vec<DailyEntry>,
     selected_task: Option<(String, String)>,
     task_selector_open: bool,
     history_days: Vec<(String, Vec<DailyEntry>)>,
@@ -139,6 +149,7 @@ struct Pomotrax {
     dragging_slider: Option<Field>,
     export_note: Option<String>,
     focus_handle: FocusHandle,
+    window_handle: Option<usize>,
     tray: Receiver<TrayEvent>,
     quitting: bool,
 }
@@ -200,8 +211,13 @@ impl Pomotrax {
                             date_checks = 0;
                             let today = storage::today_date();
                             if today != view.daily_date {
+                                let was_viewing_today = view.todo_date == view.daily_date;
                                 view.daily_date = today;
                                 view.daily_entries = storage::load_daily(&view.daily_date);
+                                if was_viewing_today {
+                                    view.todo_date = view.daily_date.clone();
+                                    view.todo_entries = view.daily_entries.clone();
+                                }
                                 dirty = true;
                             }
                         }
@@ -328,6 +344,8 @@ impl Pomotrax {
             theme_mode: settings.theme,
             background: settings.background,
             history,
+            history_tab: HistoryTab::Tasks,
+            history_date: None,
             sessions,
             active_session,
             previous_note,
@@ -335,8 +353,10 @@ impl Pomotrax {
             session_error,
             last_checkpoint: Instant::now(),
             pending_finishes: Vec::new(),
-            daily_date,
-            daily_entries,
+            daily_date: daily_date.clone(),
+            daily_entries: daily_entries.clone(),
+            todo_date: daily_date,
+            todo_entries: daily_entries,
             selected_task,
             task_selector_open: false,
             history_days: Vec::new(),
@@ -349,6 +369,7 @@ impl Pomotrax {
             show_nudges: settings.show_nudges,
             export_note: None,
             focus_handle: cx.focus_handle(),
+            window_handle: taskbar_handle,
             tray,
             quitting: false,
         }
@@ -485,15 +506,31 @@ impl Pomotrax {
         }
     }
 
+    /// Dates with tasks, sessions, or today, newest first, for the History date picker.
+    fn history_dates(&self) -> Vec<String> {
+        let mut dates: Vec<String> = self
+            .history_days
+            .iter()
+            .map(|(date, _)| date.clone())
+            .collect();
+        dates.extend(self.history.iter().map(|s| s.date().to_string()));
+        dates.push(self.daily_date.clone());
+        dates.sort_by(|a, b| b.cmp(a));
+        dates.dedup();
+        dates
+    }
+
     fn refresh_history_days(&mut self) {
-        self.history_days = storage::daily_dates().into_iter().map(|date| {
-            let entries = if date == self.daily_date {
-                self.daily_entries.clone()
-            } else {
-                storage::load_daily(&date)
-            };
-            (date, entries)
-        }).collect();
+        self.history_days = storage::daily_dates().into_iter()
+            .filter(|date| *date <= self.daily_date)
+            .map(|date| {
+                let entries = if date == self.daily_date {
+                    self.daily_entries.clone()
+                } else {
+                    storage::load_daily(&date)
+                };
+                (date, entries)
+            }).collect();
     }
 
     fn select_task(&mut self, task: Option<(String, String)>) {
@@ -632,20 +669,59 @@ impl Pomotrax {
         self.save_settings();
     }
 
-    fn set_window_mode(&mut self, mode: WindowMode, window: &mut Window) {
+    fn set_window_mode(
+        &mut self,
+        mode: WindowMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if mode != WindowMode::Full {
+            self.screen = Screen::Timer;
+        }
         self.window_mode = mode;
         self.apply_on_top(window);
         topmost::set_rounded_corners(window, mode != WindowMode::Full);
         self.editing = None;
-        if mode != WindowMode::Full {
-            self.screen = Screen::Timer;
-        }
         let (width, height) = match mode {
             WindowMode::Full => (FULL_WIDTH, FULL_HEIGHT),
             WindowMode::Small => (SMALL_WIDTH, SMALL_HEIGHT),
             WindowMode::Tiny => (TINY_WIDTH, TINY_HEIGHT),
         };
-        window.resize(size(px(width), px(height)));
+        let restore = mode != WindowMode::Full;
+        let handle = self.window_handle;
+        // Run the native resize outside the click/update borrow; see
+        // `topmost::toggle_maximize_for_handle`.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            if restore && let Some(handle) = handle {
+                topmost::restore_if_maximized_for_handle(handle);
+            }
+            let _ = cx.update(|window, _| window.resize(size(px(width), px(height))));
+            let _ = cx.update(|_, app| {
+                let _ = this.update(app, |_, cx| cx.notify());
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_maximize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = self.window_handle else {
+            return;
+        };
+        // Run the native resize outside the click/update borrow; see
+        // `topmost::toggle_maximize_for_handle`.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            topmost::toggle_maximize_for_handle(handle);
+            let _ = cx.update(|_, app| {
+                let _ = this.update(app, |_, cx| cx.notify());
+            });
+        })
+        .detach();
     }
 
     fn reset_defaults(&mut self, window: &mut Window) {
@@ -701,7 +777,7 @@ impl Pomotrax {
         if let EditTarget::DailyLine(idx) = target {
             let text = self.edit_buffer.clone();
             self.set_daily_line_text(idx, &text);
-            storage::save_daily(&self.daily_date, &self.daily_entries);
+            self.save_todo_entries();
             self.edit_buffer.clear();
             return;
         }
@@ -719,12 +795,45 @@ impl Pomotrax {
         self.edit_buffer.clear();
     }
 
+    fn todo_is_today(&self) -> bool {
+        self.todo_date == self.daily_date
+    }
+
+    fn save_todo_entries(&mut self) {
+        storage::save_daily(&self.todo_date, &self.todo_entries);
+        if self.todo_is_today() {
+            self.daily_entries = self.todo_entries.clone();
+        }
+    }
+
+    fn set_todo_date(&mut self, date: String) {
+        self.sync_active_daily_line();
+        self.cancel_edit();
+        self.todo_date = date;
+        self.todo_entries = if self.todo_is_today() {
+            self.daily_entries.clone()
+        } else {
+            storage::load_daily(&self.todo_date)
+        };
+        if self.todo_entries.is_empty() {
+            self.todo_entries.push(DailyEntry::Todo {
+                id: storage::new_task_id(),
+                text: String::new(),
+                done: false,
+                done_at: None,
+            });
+        }
+        let target_idx = self.todo_entries.len().saturating_sub(1);
+        self.focus_daily_line(target_idx);
+    }
+
     fn set_daily_line_text(&mut self, index: usize, text: &str) {
-        if let Some(entry) = self.daily_entries.get_mut(index) {
+        let is_today = self.todo_is_today();
+        if let Some(entry) = self.todo_entries.get_mut(index) {
             match entry {
                 DailyEntry::Todo { id, text: t, .. } => {
                     *t = text.to_string();
-                    if self.active_session.is_none() {
+                    if is_today && self.active_session.is_none() {
                         if let Some((selected_id, name)) = &mut self.selected_task {
                             if selected_id == id { *name = text.to_string(); }
                         }
@@ -741,7 +850,7 @@ impl Pomotrax {
         if let Some(EditTarget::DailyLine(idx)) = self.editing {
             let text = self.edit_buffer.clone();
             self.set_daily_line_text(idx, &text);
-            storage::save_daily(&self.daily_date, &self.daily_entries);
+            self.save_todo_entries();
         }
     }
 
@@ -750,10 +859,10 @@ impl Pomotrax {
             if prev != index {
                 let text = self.edit_buffer.clone();
                 self.set_daily_line_text(prev, &text);
-                storage::save_daily(&self.daily_date, &self.daily_entries);
+                self.save_todo_entries();
             }
         }
-        if let Some(entry) = self.daily_entries.get(index) {
+        if let Some(entry) = self.todo_entries.get(index) {
             self.edit_buffer = entry.text().to_string();
             self.editing = Some(EditTarget::DailyLine(index));
         }
@@ -761,16 +870,18 @@ impl Pomotrax {
 
     fn open_todo_screen(&mut self) {
         self.refresh_history();
-        if self.daily_entries.is_empty() {
-            self.daily_entries.push(DailyEntry::Todo {
+        self.todo_date = self.daily_date.clone();
+        self.todo_entries = self.daily_entries.clone();
+        if self.todo_entries.is_empty() {
+            self.todo_entries.push(DailyEntry::Todo {
                 id: storage::new_task_id(),
                 text: String::new(),
                 done: false,
                 done_at: None,
             });
-            storage::save_daily(&self.daily_date, &self.daily_entries);
+            self.save_todo_entries();
         }
-        let target_idx = self.daily_entries.len().saturating_sub(1);
+        let target_idx = self.todo_entries.len().saturating_sub(1);
         self.screen = Screen::Todo;
         self.focus_daily_line(target_idx);
     }
@@ -778,10 +889,10 @@ impl Pomotrax {
     fn insert_daily_todo(&mut self) {
         self.sync_active_daily_line();
         let insert_at = match self.editing {
-            Some(EditTarget::DailyLine(idx)) => (idx + 1).min(self.daily_entries.len()),
-            _ => self.daily_entries.len(),
+            Some(EditTarget::DailyLine(idx)) => (idx + 1).min(self.todo_entries.len()),
+            _ => self.todo_entries.len(),
         };
-        self.daily_entries.insert(
+        self.todo_entries.insert(
             insert_at,
             DailyEntry::Todo {
                 id: storage::new_task_id(),
@@ -790,7 +901,7 @@ impl Pomotrax {
                 done_at: None,
             },
         );
-        storage::save_daily(&self.daily_date, &self.daily_entries);
+        self.save_todo_entries();
         self.edit_buffer.clear();
         self.editing = Some(EditTarget::DailyLine(insert_at));
     }
@@ -800,63 +911,65 @@ impl Pomotrax {
         let Some(EditTarget::DailyLine(idx)) = self.editing else {
             return;
         };
-        if let Some(entry) = self.daily_entries.get_mut(idx) {
+        if let Some(entry) = self.todo_entries.get_mut(idx) {
             let text = entry.text().to_string();
             *entry = match entry {
                 DailyEntry::Todo { .. } => DailyEntry::Note(text),
                 DailyEntry::Note(_) => DailyEntry::Todo {
                     id: storage::new_task_id(),
-                text,
+                    text,
                     done: false,
                     done_at: None,
                 },
             };
-            storage::save_daily(&self.daily_date, &self.daily_entries);
+            self.save_todo_entries();
         }
     }
 
     fn toggle_daily_todo(&mut self, index: usize) {
         self.sync_active_daily_line();
-        if let Some(DailyEntry::Todo { id, done, done_at, .. }) = self.daily_entries.get_mut(index) {
+        let is_today = self.todo_is_today();
+        if let Some(DailyEntry::Todo { id, done, done_at, .. }) = self.todo_entries.get_mut(index) {
             *done = !*done;
             *done_at = if *done {
                 Some(storage::current_hhmm())
             } else {
                 None
             };
-            if *done && self.active_session.is_none()
+            if is_today && *done && self.active_session.is_none()
                 && self.selected_task.as_ref().is_some_and(|(selected, _)| selected == id)
             {
                 self.selected_task = None;
             }
-            storage::save_daily(&self.daily_date, &self.daily_entries);
+            self.save_todo_entries();
         }
     }
 
     fn remove_daily_entry(&mut self, index: usize) {
-        if index >= self.daily_entries.len() {
+        if index >= self.todo_entries.len() {
             return;
         }
         self.sync_active_daily_line();
-        let removed = self.daily_entries.remove(index);
+        let is_today = self.todo_is_today();
+        let removed = self.todo_entries.remove(index);
         if let DailyEntry::Todo { id, .. } = removed {
-            if self.active_session.is_none()
+            if is_today && self.active_session.is_none()
                 && self.selected_task.as_ref().is_some_and(|(selected, _)| selected == &id)
             {
                 self.selected_task = None;
             }
         }
-        if self.daily_entries.is_empty() {
-            self.daily_entries.push(DailyEntry::Todo {
+        if self.todo_entries.is_empty() {
+            self.todo_entries.push(DailyEntry::Todo {
                 id: storage::new_task_id(),
                 text: String::new(),
                 done: false,
                 done_at: None,
             });
         }
-        storage::save_daily(&self.daily_date, &self.daily_entries);
-        let next_idx = index.min(self.daily_entries.len().saturating_sub(1));
-        self.edit_buffer = self.daily_entries[next_idx].text().to_string();
+        self.save_todo_entries();
+        let next_idx = index.min(self.todo_entries.len().saturating_sub(1));
+        self.edit_buffer = self.todo_entries[next_idx].text().to_string();
         self.editing = Some(EditTarget::DailyLine(next_idx));
     }
 
@@ -884,20 +997,20 @@ impl Pomotrax {
                     "enter" => {
                         self.sync_active_daily_line();
                         let next_is_todo =
-                            matches!(self.daily_entries.get(idx), Some(DailyEntry::Todo { .. }));
+                            matches!(self.todo_entries.get(idx), Some(DailyEntry::Todo { .. }));
                         let new_entry = if next_is_todo {
                             DailyEntry::Todo {
                                 id: storage::new_task_id(),
-                text: String::new(),
+                                text: String::new(),
                                 done: false,
                                 done_at: None,
                             }
                         } else {
                             DailyEntry::Note(String::new())
                         };
-                        let insert_at = (idx + 1).min(self.daily_entries.len());
-                        self.daily_entries.insert(insert_at, new_entry);
-                        storage::save_daily(&self.daily_date, &self.daily_entries);
+                        let insert_at = (idx + 1).min(self.todo_entries.len());
+                        self.todo_entries.insert(insert_at, new_entry);
+                        self.save_todo_entries();
                         self.edit_buffer.clear();
                         self.editing = Some(EditTarget::DailyLine(insert_at));
                     }
@@ -911,21 +1024,21 @@ impl Pomotrax {
                         }
                     }
                     "down" => {
-                        if idx + 1 < self.daily_entries.len() {
+                        if idx + 1 < self.todo_entries.len() {
                             self.focus_daily_line(idx + 1);
                         }
                     }
                     "backspace" => {
                         if self.edit_buffer.is_empty() {
-                            if matches!(self.daily_entries.get(idx), Some(DailyEntry::Todo { .. }))
+                            if matches!(self.todo_entries.get(idx), Some(DailyEntry::Todo { .. }))
                             {
-                                self.daily_entries[idx] = DailyEntry::Note(String::new());
-                                storage::save_daily(&self.daily_date, &self.daily_entries);
-                            } else if self.daily_entries.len() > 1 {
-                                self.daily_entries.remove(idx);
-                                storage::save_daily(&self.daily_date, &self.daily_entries);
+                                self.todo_entries[idx] = DailyEntry::Note(String::new());
+                                self.save_todo_entries();
+                            } else if self.todo_entries.len() > 1 {
+                                self.todo_entries.remove(idx);
+                                self.save_todo_entries();
                                 let prev = idx.saturating_sub(1);
-                                self.edit_buffer = self.daily_entries[prev].text().to_string();
+                                self.edit_buffer = self.todo_entries[prev].text().to_string();
                                 self.editing = Some(EditTarget::DailyLine(prev));
                             }
                         } else {
@@ -952,20 +1065,20 @@ impl Pomotrax {
                                 push_capped(&mut self.edit_buffer, " ", 120);
                             }
                         }
-                        if matches!(self.daily_entries.get(idx), Some(DailyEntry::Note(_))) {
+                        if matches!(self.todo_entries.get(idx), Some(DailyEntry::Note(_))) {
                             if let Some(rest) = self.edit_buffer.strip_prefix("- [ ] ") {
                                 let rest = rest.to_string();
-                                self.daily_entries[idx] = DailyEntry::Todo {
+                                self.todo_entries[idx] = DailyEntry::Todo {
                                     id: storage::new_task_id(),
-                text: rest.clone(),
+                                    text: rest.clone(),
                                     done: false,
                                     done_at: None,
                                 };
                                 self.edit_buffer = rest;
                             } else if self.edit_buffer == "- " {
-                                self.daily_entries[idx] = DailyEntry::Todo {
+                                self.todo_entries[idx] = DailyEntry::Todo {
                                     id: storage::new_task_id(),
-                text: String::new(),
+                                    text: String::new(),
                                     done: false,
                                     done_at: None,
                                 };
@@ -1037,7 +1150,7 @@ impl Pomotrax {
             } else {
                 WindowMode::Full
             };
-            self.set_window_mode(mode, window);
+            self.set_window_mode(mode, window, cx);
             cx.notify();
             return;
         }
@@ -1056,7 +1169,7 @@ impl Pomotrax {
             }
             "escape" => {
                 if self.window_mode != WindowMode::Full {
-                    self.set_window_mode(WindowMode::Full, window);
+                    self.set_window_mode(WindowMode::Full, window, cx);
                 } else if self.screen != Screen::Timer {
                     self.screen = Screen::Timer;
                 }
@@ -1081,16 +1194,34 @@ impl Render for Pomotrax {
             window.focus(&self.focus_handle, cx);
         }
         let theme = Palette::for_mode(self.theme_mode);
+        let maximized = topmost::is_maximized(window);
         let content = match self.window_mode {
             WindowMode::Small => self.small_view(cx, theme).into_any_element(),
             WindowMode::Tiny => self.tiny_view(cx, theme).into_any_element(),
-            WindowMode::Full => match self.screen {
-                Screen::Timer => self.timer_view(cx, theme).into_any_element(),
-                Screen::Todo => self.todo_view(cx, theme).into_any_element(),
-                Screen::Config => self.config_view(cx, theme).into_any_element(),
-                Screen::Settings => self.settings_view(cx, theme).into_any_element(),
-                Screen::History => self.history_view(cx, theme).into_any_element(),
-            },
+            WindowMode::Full => {
+                let page = match self.screen {
+                    Screen::Timer => self.timer_view(cx, theme, maximized).into_any_element(),
+                    Screen::Todo => self.todo_view(cx, theme).into_any_element(),
+                    Screen::Config => self.config_view(cx, theme).into_any_element(),
+                    Screen::Settings => self.settings_view(cx, theme).into_any_element(),
+                    Screen::History => self.history_view(cx, theme).into_any_element(),
+                };
+                if maximized {
+                    let inner_w = if self.screen == Screen::Config {
+                        px(FULL_WIDTH)
+                    } else {
+                        px(640.0)
+                    };
+                    div()
+                        .size_full()
+                        .flex()
+                        .justify_center()
+                        .child(div().w(inner_w).h_full().child(page))
+                        .into_any_element()
+                } else {
+                    page
+                }
+            }
         };
         let root = div().relative().size_full().bg(theme.background);
         // Compact windows have rounded corners from Windows; clip the picture to them.

@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
-use crate::storage::DailyEntry;
+use crate::storage::{self, DailyEntry};
 use crate::theme::Palette;
 use crate::{EditTarget, Pomotrax, Screen};
 
@@ -20,13 +20,22 @@ impl Pomotrax {
             _ => None,
         };
         let active_is_todo = active_idx
-            .and_then(|idx| self.daily_entries.get(idx))
+            .and_then(|idx| self.todo_entries.get(idx))
             .is_some_and(|e| matches!(e, DailyEntry::Todo { .. }));
         let pending_daily = self
-            .daily_entries
+            .todo_entries
             .iter()
             .filter(|e| matches!(e, DailyEntry::Todo { done: false, .. }))
             .count();
+        let is_today = self.todo_date == self.daily_date;
+        let tomorrow = storage::shift_date(&self.daily_date, 1);
+        let date_label = if is_today {
+            format!("Today · {}", self.todo_date)
+        } else if self.todo_date == tomorrow {
+            format!("Tomorrow · {}", self.todo_date)
+        } else {
+            self.todo_date.clone()
+        };
 
         let mut list = div()
             .id("daily-scroll")
@@ -42,7 +51,7 @@ impl Pomotrax {
             .gap_1()
             .overflow_y_scroll();
 
-        for (idx, entry) in self.daily_entries.iter().enumerate() {
+        for (idx, entry) in self.todo_entries.iter().enumerate() {
             let is_editing_line = active_idx == Some(idx);
             let mut row = div()
                 .id(("daily-row", idx))
@@ -194,45 +203,108 @@ impl Pomotrax {
                 div()
                     .w_full()
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(format!("{} · {pending_daily} left", self.daily_date)),
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(choice_button(
+                                        "todo-prev-day",
+                                        "<",
+                                        false,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            let prev = storage::shift_date(&view.todo_date, -1);
+                                            view.set_todo_date(prev);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        div()
+                                            .px_1()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(date_label),
+                                    )
+                                    .child(choice_button(
+                                        "todo-next-day",
+                                        ">",
+                                        false,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            let next = storage::shift_date(&view.todo_date, 1);
+                                            view.set_todo_date(next);
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .when(!is_today, |el| {
+                                el.child(choice_button(
+                                    "todo-today-btn",
+                                    "Today",
+                                    false,
+                                    theme,
+                                    cx.listener(|view, _, _, cx| {
+                                        let today = view.daily_date.clone();
+                                        view.set_todo_date(today);
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
                     )
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .child(choice_button(
-                                "daily-mode-toggle",
-                                if active_is_todo {
-                                    "Switch to Text"
-                                } else {
-                                    "Switch to Task"
-                                },
-                                false,
-                                theme,
-                                cx.listener(|view, _, _, cx| {
-                                    view.toggle_active_daily_kind();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(choice_button(
-                                "daily-add-btn",
-                                "+ Todo",
-                                true,
-                                theme,
-                                cx.listener(|view, _, _, cx| {
-                                    view.insert_daily_todo();
-                                    cx.notify();
-                                }),
-                            )),
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .child(format!("{pending_daily} left")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(choice_button(
+                                        "daily-mode-toggle",
+                                        if active_is_todo {
+                                            "Switch to Text"
+                                        } else {
+                                            "Switch to Task"
+                                        },
+                                        false,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.toggle_active_daily_kind();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(choice_button(
+                                        "daily-add-btn",
+                                        "+ Todo",
+                                        true,
+                                        theme,
+                                        cx.listener(|view, _, _, cx| {
+                                            view.insert_daily_todo();
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
                     ),
             )
             .child(list)

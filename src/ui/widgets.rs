@@ -236,8 +236,11 @@ pub(crate) fn ghost_button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .h(px(30.0))
         .px_2()
-        .py_1()
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded(style::RADIUS_SM)
         .hover(move |style| style.bg(theme.surface))
         .active(move |style| style.bg(theme.surface_hover))
@@ -393,11 +396,19 @@ pub(crate) fn screen_header(
     right: impl IntoElement,
 ) -> impl IntoElement {
     div()
+        .w_full()
         .flex()
         .items_center()
         .justify_between()
         .gap_2()
-        .child(left)
+        .child(
+            div()
+                .min_w(px(72.0))
+                .flex()
+                .items_center()
+                .justify_start()
+                .child(left),
+        )
         .child(
             div()
                 .id(drag_id)
@@ -418,7 +429,14 @@ pub(crate) fn screen_header(
                         .child(title),
                 ),
         )
-        .child(right)
+        .child(
+            div()
+                .min_w(px(72.0))
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(right),
+        )
 }
 
 /// One equal-width tab in the timer navigation bar.

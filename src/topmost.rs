@@ -11,6 +11,7 @@ const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_FRAMECHANGED: u32 = 0x0020;
+const SWP_NOCOPYBITS: u32 = 0x0100;
 
 const GWL_STYLE: i32 = -16;
 const WS_MAXIMIZEBOX: isize = 0x0001_0000;
@@ -19,6 +20,29 @@ const WS_THICKFRAME: isize = 0x0004_0000;
 const WM_SYSCOMMAND: u32 = 0x0112;
 const SC_MOVE: usize = 0xF010;
 const HTCAPTION: usize = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
+}
+
+const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
+thread_local! {
+    static SAVED_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
+}
 
 #[repr(C)]
 struct ScreenPoint {
@@ -69,6 +93,9 @@ unsafe extern "system" {
     fn ShowWindow(hwnd: *mut core::ffi::c_void, command: i32) -> i32;
     fn IsWindowVisible(hwnd: *mut core::ffi::c_void) -> i32;
     fn IsIconic(hwnd: *mut core::ffi::c_void) -> i32;
+    fn GetWindowRect(hwnd: *mut core::ffi::c_void, rect: *mut Rect) -> i32;
+    fn MonitorFromWindow(hwnd: *mut core::ffi::c_void, flags: u32) -> *mut core::ffi::c_void;
+    fn GetMonitorInfoW(monitor: *mut core::ffi::c_void, info: *mut MonitorInfo) -> i32;
     fn SetForegroundWindow(hwnd: *mut core::ffi::c_void) -> i32;
     fn GetWindowLongPtrW(hwnd: *mut core::ffi::c_void, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut core::ffi::c_void, index: i32, new_long: isize) -> isize;
@@ -214,6 +241,95 @@ pub fn minimize(window: &Window) {
         unsafe {
             ShowWindow(hwnd, SW_MINIMIZE);
         }
+    }
+}
+
+pub fn is_maximized(_window: &Window) -> bool {
+    SAVED_RECT.with(|cell| cell.get().is_some())
+}
+
+/// Toggle the window between its saved rect and the monitor work area.
+///
+/// Call this from a foreground task, not inside a GPUI event listener: a
+/// synchronous `SetWindowPos` sends `WM_SIZE` while GPUI's `App` borrow is
+/// still held, so GPUI would drop the resize callback and keep the old size.
+pub fn toggle_maximize_for_handle(handle: usize) {
+    let hwnd = handle as *mut core::ffi::c_void;
+    if hwnd.is_null() {
+        return;
+    }
+    if let Some(prev) = SAVED_RECT.with(|cell| cell.take()) {
+        // SAFETY: hwnd is a live window handle and prev is a saved window rect.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                prev.left,
+                prev.top,
+                prev.right - prev.left,
+                prev.bottom - prev.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+            );
+        }
+        return;
+    }
+    let mut current = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut info = MonitorInfo {
+        cb_size: size_of::<MonitorInfo>() as u32,
+        rc_monitor: current,
+        rc_work: current,
+        dw_flags: 0,
+    };
+    // SAFETY: hwnd is live and info.cb_size matches MonitorInfo.
+    unsafe {
+        if GetWindowRect(hwnd, &mut current) == 0 {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        SAVED_RECT.with(|cell| cell.set(Some(current)));
+        let work = info.rc_work;
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+        );
+    }
+}
+
+/// Restore the saved rect if the window is currently maximized.
+///
+/// Uses the same deferred-call rule as `toggle_maximize_for_handle`.
+pub fn restore_if_maximized_for_handle(handle: usize) {
+    let Some(prev) = SAVED_RECT.with(|cell| cell.take()) else {
+        return;
+    };
+    let hwnd = handle as *mut core::ffi::c_void;
+    if hwnd.is_null() {
+        return;
+    }
+    // SAFETY: hwnd is a live window handle and prev is a saved window rect.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            prev.left,
+            prev.top,
+            prev.right - prev.left,
+            prev.bottom - prev.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+        );
     }
 }
 

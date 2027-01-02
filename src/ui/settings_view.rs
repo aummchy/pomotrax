@@ -299,16 +299,6 @@ impl Pomotrax {
                                         .flex()
                                         .gap_1()
                                         .child(choice_button(
-                                            "background-midnight",
-                                            "Midnight",
-                                            self.background == Background::Midnight,
-                                            theme,
-                                            cx.listener(|view, _, _, cx| {
-                                                view.set_background(Background::Midnight);
-                                                cx.notify();
-                                            }),
-                                        ))
-                                        .child(choice_button(
                                             "background-dots",
                                             "Dots",
                                             self.background == Background::Dots,

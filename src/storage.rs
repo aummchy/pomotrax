@@ -125,12 +125,12 @@ impl Default for AppSettings {
         Self {
             config: TimerConfig::default(),
             on_top: OnTopMode::All,
-            background: Background::Midnight,
+            background: Background::Dots,
             sound_enabled: true,
             sound_kind: SoundKind::Chime,
             custom_sound_path: String::new(),
             global_hotkey: false,
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::Frost,
             show_presets: false,
             show_nudges: false,
         }
@@ -201,6 +201,48 @@ pub fn today_date() -> String {
 
 pub fn current_hhmm() -> String {
     local_date_time().1
+}
+
+/// Shift a `YYYY-MM-DD` date string by `days` (positive or negative).
+pub fn shift_date(date: &str, days: i32) -> String {
+    let parts: Vec<&str> = date.split('-').collect();
+    if parts.len() != 3 {
+        return date.to_string();
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        parts[0].parse::<i32>(),
+        parts[1].parse::<u32>(),
+        parts[2].parse::<u32>(),
+    ) else {
+        return date.to_string();
+    };
+    let z = days_from_civil(y, m, d) + days as i64;
+    let (ny, nm, nd) = civil_from_days(z);
+    format!("{ny:04}-{nm:02}-{nd:02}")
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = m as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y as i32, m as u32, d as u32)
 }
 
 pub fn daily_path(date: &str) -> Option<PathBuf> {
@@ -277,7 +319,7 @@ pub fn new_task_id() -> String {
 }
 
 fn split_task_id(text: &str) -> (&str, String) {
-    if let Some((body, id)) = text.rsplit_once(" <!-- task:") {
+    if let Some((body, id)) = text.rsplit_once("<!-- task:") {
         if let Some(id) = id.strip_suffix(" -->") {
             if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return (body.trim_end(), id.to_string());
@@ -321,8 +363,12 @@ fn format_daily(date: &str, items: &[DailyEntry]) -> String {
     for item in items {
         match item {
             DailyEntry::Todo { id, text, done, done_at } => {
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
                 let mark = if *done { "x" } else { " " };
-                out.push_str(&format!("- [{mark}] {}", text.trim()));
+                out.push_str(&format!("- [{mark}] {text}"));
                 if *done {
                     if let Some(time) = done_at { out.push_str(&format!(" @ {time}")); }
                 }
@@ -746,5 +792,32 @@ mod tests {
         ];
         let md = format_daily("2026-12-29", &items);
         assert_eq!(parse_daily(&md), items);
+    }
+
+    #[test]
+    fn shifts_dates_across_month_and_leap_boundaries() {
+        assert_eq!(shift_date("2027-01-02", 1), "2027-01-03");
+        assert_eq!(shift_date("2027-01-31", 1), "2027-02-01");
+        assert_eq!(shift_date("2027-01-01", -1), "2026-12-31");
+        assert_eq!(shift_date("2024-02-28", 1), "2024-02-29");
+        assert_eq!(shift_date("2024-02-29", 1), "2024-03-01");
+        assert_eq!(shift_date("2025-02-28", 1), "2025-03-01");
+    }
+
+    #[test]
+    fn ignores_empty_todo_comment_and_skips_saving_empty_todos() {
+        let md = "# 2027-01-03\n\n## Todo\n- [ ] <!-- task:1798895796704343500-15532-0 -->\n";
+        assert!(parse_daily(md).is_empty());
+
+        let formatted = format_daily(
+            "2027-01-03",
+            &[DailyEntry::Todo {
+                id: "empty-1".into(),
+                text: "   ".into(),
+                done: false,
+                done_at: None,
+            }],
+        );
+        assert!(!formatted.contains("<!-- task:"));
     }
 }

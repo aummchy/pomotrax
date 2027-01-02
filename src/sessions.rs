@@ -20,6 +20,17 @@ pub struct Session {
     pub task_name: Option<String>,
 }
 
+impl Session {
+    /// The local date (`YYYY-MM-DD`) this session belongs to, or a fallback label.
+    pub fn date(&self) -> &str {
+        self.ended_at
+            .as_deref()
+            .or(self.started_at.as_deref())
+            .and_then(|stamp| stamp.get(..10))
+            .unwrap_or("Unknown date")
+    }
+}
+
 pub struct Sessions {
     conn: Connection,
 }

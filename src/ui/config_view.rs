@@ -12,9 +12,9 @@ use crate::{EditTarget, FULL_WIDTH, Field, Pomotrax, Screen};
 use super::style;
 use super::widgets::{card, ghost_button, screen_header, section_label};
 
-// Fixed geometry of the 560 px Full window: 20 px root padding, 1 px card
-// border, 12 px card padding. Mouse coordinates are window-local, so the slider
-// needs its x offset and width to map a drag to minutes.
+// Fixed geometry of the 420 px Full container (centered when maximized):
+// 20 px root padding, 1 px card border, 12 px card padding. Mouse coordinates
+// are window-local, so the slider accounts for horizontal centering offset.
 const ROW_LEFT: f32 = style::PAGE_PADDING + 1.0 + style::CARD_PADDING;
 const LABEL_W: f32 = 88.0;
 const GAP: f32 = 8.0;
@@ -33,9 +33,10 @@ fn current_minutes(config: TimerConfig, field: Field) -> u64 {
     }
 }
 
-fn slider_minutes(field: Field, position_x: Pixels) -> u64 {
+fn slider_minutes(field: Field, position_x: Pixels, window_width: Pixels) -> u64 {
     let (min, max) = field.slider_range();
-    let fraction = ((f32::from(position_x) - TRACK_X) / TRACK_W).clamp(0.0, 1.0);
+    let offset_x = ((f32::from(window_width) - FULL_WIDTH) / 2.0).max(0.0);
+    let fraction = ((f32::from(position_x) - offset_x - TRACK_X) / TRACK_W).clamp(0.0, 1.0);
     (min as f32 + fraction * (max - min) as f32).round() as u64
 }
 
@@ -90,15 +91,19 @@ impl Pomotrax {
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                             view.dragging_slider = Some(field);
-                            view.set_field_minutes(field, slider_minutes(field, event.position.x));
+                            view.set_field_minutes(
+                                field,
+                                slider_minutes(field, event.position.x, window.bounds().size.width),
+                            );
                             cx.notify();
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                    .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, window, cx| {
                         if view.dragging_slider == Some(field) {
-                            let mins = slider_minutes(field, event.position.x);
+                            let mins =
+                                slider_minutes(field, event.position.x, window.bounds().size.width);
                             if mins != current_minutes(view.timer.config(), field) {
                                 view.set_field_minutes(field, mins);
                                 cx.notify();
